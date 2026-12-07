@@ -1,0 +1,13 @@
+# Python environment for the project. Packages are added when a step needs them.
+#   create:  conda env create -f environment.yml
+#   update:  conda env update -f environment.yml --prune
+name: smapstack
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - numpy
+  - pandas
+  - netcdf4
+  - pyyaml
+  - pip

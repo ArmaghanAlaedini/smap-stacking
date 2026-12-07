@@ -1,0 +1,16 @@
+# Makes the code in src/smapstack importable as "smapstack" from any script.
+# Install once per environment with:  pip install -e .
+# The packages themselves come from environment.yml (conda), not from here.
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smapstack"
+version = "0.1.0"
+description = "Gap filling of SMAP soil moisture over Iowa by gated stacking"
+requires-python = ">=3.12"
+
+[tool.setuptools.packages.find]
+where = ["src"]

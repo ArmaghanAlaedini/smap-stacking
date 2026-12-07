@@ -1,0 +1,17 @@
+# Data and outputs live outside the repo, in the folders set in config/paths.yaml.
+# These lines are only a safety net in case a data file lands here by mistake.
+*.nc
+*.nc4
+*.h5
+*.parquet
+
+# Paths of this machine (every machine has its own copy)
+config/paths.yaml
+
+# Python
+__pycache__/
+*.egg-info/
+.ipynb_checkpoints/
+
+# Slurm logs
+slurm-*.out

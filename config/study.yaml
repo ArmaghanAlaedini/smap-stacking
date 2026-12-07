@@ -1,0 +1,30 @@
+# Science choices of the study. Every script reads this file.
+# Nothing here depends on the machine; paths are in paths.yaml.
+
+area:
+  name: iowa
+  bbox_lonlat: [-97.0, 40.0, -89.0, 44.0]   # west, south, east, north
+
+smap:
+  product: SPL3SMP_E
+  crid: R19240                # NSIDC release of version 6; every raw file should have it
+  passes: [am, pm]
+  # Variables read from each pass, named as in the AM group.
+  # The PM group has the same variables with "_pm" added to the name.
+  variables:
+    - soil_moisture           # m3/m3
+    - retrieval_qual_flag     # bit flags of the soil moisture retrieval
+    - surface_flag            # bit flags of surface conditions (water, urban, frozen, ...)
+    - tb_time_seconds         # observation time of each pixel
+    - latitude
+    - longitude
+    - EASE_row_index          # position of the pixel on the global 9 km grid
+    - EASE_column_index
+
+extract_period:               # dates turned into data cubes (step 01)
+  start: 2015-03-31
+  end: 2025-12-31
+
+study_period:                 # dates the models use
+  start: 2015-03-31
+  end: 2021-12-31

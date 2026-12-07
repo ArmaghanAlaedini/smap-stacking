@@ -1,0 +1,11 @@
+# Where the data are on this machine.
+# Copy this file to paths.yaml and edit it. paths.yaml is not committed,
+# because each machine (laptop, Nova) has its own paths.
+#
+# "~" means your home folder. A relative path is read relative to data_root.
+
+data_root: ~/data/smap-stacking     # each step writes its own folder here
+raw_smap: raw/smap_spl3smp_e        # raw SPL3SMP_E .nc4 files, never modified
+
+# On Nova, for example:
+# data_root: /work/estherjo/alaedini/projects/smap-stacking
