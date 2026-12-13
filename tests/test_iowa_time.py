@@ -5,7 +5,7 @@ Run from the repository folder:  pytest
 
 import numpy as np
 
-from smapstack.iowa_time import parse_utc, to_local
+from smapstack.iowa_time import count_unreadable_ms, parse_utc, to_local
 
 TZ = "America/Chicago"
 
@@ -54,3 +54,11 @@ def test_text_that_is_not_a_time_gives_missing():
     local, offset, date = to_local(utc, TZ)
     assert np.isnat(utc).all() and np.isnat(local).all() and np.isnat(date).all()
     assert (offset == 0).all()
+
+
+def test_unreadable_milliseconds_read_as_zero():
+    # Found in SMAP_L3_SM_P_E_20180702 AM, array position (15, 36)
+    assert convert("2018-07-02T12:24:53.***Z") == ("2018-07-02T07:24:53.000", -5, "2018-07-02")
+    # just before UTC midnight: rounding down keeps the pixel on the right date
+    assert convert("2018-07-02T23:59:59.***Z")[2] == "2018-07-02"
+    assert count_unreadable_ms(np.array(["2018-07-02T12:24:53.***Z", "2018-07-02T12:24:54.343Z"])) == 1

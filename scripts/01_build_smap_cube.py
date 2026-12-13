@@ -73,7 +73,7 @@ from pyproj import CRS
 
 from smapstack import grid
 from smapstack.config import Config, git_commit, load_config, write_run_info
-from smapstack.iowa_time import parse_utc, read_time_text, to_local
+from smapstack.iowa_time import count_unreadable_ms, parse_utc, read_time_text, to_local
 from smapstack.reporting import date_ranges
 from smapstack.smap_raw import group_name, read_values, variable_name
 
@@ -150,9 +150,9 @@ def read_inventory(cfg: Config) -> pd.DataFrame:
     path = cfg.data_root / INVENTORY_STEP / "raw_files.csv"
     if not path.is_file():
         raise StepError(f"{path} not found. Run scripts/00_inventory_raw.py first.")
-    inventory = pd.read_csv(path, keep_default_na=False, na_values=[""])
+    inventory = pd.read_csv(path, dtype={"error": "string"})
+    inventory["error"] = inventory["error"].fillna("")          # a file that read fine has no error text
     inventory["date"] = pd.to_datetime(inventory["date"]).dt.date
-    inventory["error"] = inventory["error"].fillna("")
 
     problems = []
     repeated = inventory[inventory.duplicated("date", keep=False)]
@@ -348,6 +348,7 @@ def place_pass(raw: RawPass, pass_name: str, k: int, file_date: np.datetime64, p
     counts["n_previous_evening"] = int((observed & (local_date == file_date - ONE_DAY)).sum())
     counts["n_sm"] = int(has_sm.sum())
     counts["n_sm_placed"] = int((has_sm & where["placed"]).sum())
+    counts["n_time_ms_unreadable"] = count_unreadable_ms(raw.time_text)
     return counts
 
 
@@ -380,7 +381,8 @@ def to_dataset(dates, passes, lattice_rows, lattice_cols, cube, obs_time_local, 
         })
     data_vars["obs_time_local"] = (dims, obs_time_local, {
         "long_name": f"observation time of the pixel, Iowa clock time ({study['time_zone']})",
-        "comment": "UTC = obs_time_local - utc_offset_hours",
+        "comment": "UTC = obs_time_local - utc_offset_hours. Where SMAP wrote *** for the "
+                   "milliseconds, the time is stored with .000 (at most 1 s early).",
         "grid_mapping": "crs",
     })
     data_vars["utc_offset_hours"] = (dims, utc_offset, {
@@ -486,6 +488,10 @@ def build_summary(year, dates, passes, files, status, cube, template, files_by_d
         n_prev, n_obs = int(files["pm_n_previous_evening"].sum()), int(files["pm_n_observed"].sum())
         share = 100 * n_prev / n_obs if n_obs else 0
         add(f"   {n_prev} of {n_obs} ({share:.1f}%)")
+    add("")
+
+    add('Observation times with "***" in place of the milliseconds (read as .000)')
+    add("   " + "   ".join(f"{p.upper()} {int(files[f'{p}_n_time_ms_unreadable'].sum())}" for p in passes))
     add("")
 
     add("Soil moisture values")
