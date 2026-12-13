@@ -19,6 +19,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import netCDF4
+import numpy as np
+
 # Example: SMAP_L3_SM_P_E_20150509_R19240_001_subsetted.nc4
 #   20150509  UTC date
 #   R19240    CRID, the NSIDC processing release
@@ -28,6 +31,10 @@ FILE_NAME_PATTERN = re.compile(
 )
 
 PASSES = ("am", "pm")
+
+# Fill values of SPL3SMP_E by data type (user guide, Table A-1), used only when
+# a variable has no _FillValue attribute of its own.
+DOCUMENTED_FILL = {"f": -9999.0, "u2": 65534, "u1": 254}
 
 
 @dataclass(frozen=True)
@@ -68,3 +75,28 @@ def variable_name(base_name: str, pass_name: str) -> str:
 def _check_pass(pass_name: str) -> None:
     if pass_name not in PASSES:
         raise ValueError(f"pass must be one of {PASSES}, got {pass_name!r}")
+
+
+def read_values(variable: netCDF4.Variable) -> np.ma.MaskedArray:
+    """All stored values of a variable, with only the fill value masked.
+
+    By default netCDF4 also hides values outside a variable's valid_min and
+    valid_max. That is switched off here, because those bounds are not always
+    right for this product (the user guide gives 963 as the largest
+    EASE_column_index, but Iowa reaches column 974) and because no value should
+    be dropped without a decision. Values outside the valid range stay visible
+    and are reported by the scripts.
+    """
+    variable.set_auto_mask(False)
+    values = np.asarray(variable[:])
+    fill = getattr(variable, "_FillValue", None)
+    if fill is None:
+        key = "f" if values.dtype.kind == "f" else f"{values.dtype.kind}{values.dtype.itemsize}"
+        fill = DOCUMENTED_FILL.get(key)
+    mask = np.zeros(values.shape, dtype=bool) if fill is None else (values == fill)
+    if values.dtype.kind == "f":
+        mask |= np.isnan(values)
+    masked = np.ma.masked_array(values, mask=mask)
+    if fill is not None:
+        masked.fill_value = fill
+    return masked

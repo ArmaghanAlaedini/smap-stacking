@@ -16,6 +16,9 @@ Questions it answers (written to summary.txt)
 It also stores a SHA-256 checksum of each file, so a later run can show it
 read exactly the same raw data.
 
+Counting rule: a value counts as present unless it equals the variable's fill
+value (-9999 for numbers, 65534 for flags). No valid-range bound is applied.
+
 Inputs
     raw_smap folder (config/paths.yaml)
     config/study.yaml: extract_period, study_period, smap.crid, smap.passes, smap.variables
@@ -36,7 +39,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from datetime import date
 from pathlib import Path
 
 import netCDF4
@@ -44,7 +46,8 @@ import numpy as np
 import pandas as pd
 
 from smapstack.config import Config, load_config, write_run_info
-from smapstack.smap_raw import group_name, parse_file_name, variable_name
+from smapstack.reporting import date_ranges
+from smapstack.smap_raw import group_name, parse_file_name, read_values, variable_name
 
 STEP = "00_inventory"
 
@@ -172,7 +175,7 @@ def inspect_pass(dataset: netCDF4.Dataset, pass_name: str, variables: list[str])
     if soil_moisture is not None:
         if soil_moisture.ndim != 2:
             raise ValueError(f"{soil_moisture.name} has shape {soil_moisture.shape}, expected 2 dimensions")
-        values = valid_values(soil_moisture)
+        values = read_values(soil_moisture)
         result["rows"], result["cols"] = soil_moisture.shape
         result["n_sm"] = values.count()
         result["sm_min"] = values.min() if values.count() else np.nan
@@ -180,21 +183,10 @@ def inspect_pass(dataset: netCDF4.Dataset, pass_name: str, variables: list[str])
 
     latitude, longitude = get("latitude"), get("longitude")
     if latitude is not None and longitude is not None:
-        lat = np.ma.masked_outside(valid_values(latitude), -90, 90)
-        lon = np.ma.masked_outside(valid_values(longitude), -180, 180)
-        has_both = ~np.ma.getmaskarray(lat) & ~np.ma.getmaskarray(lon)
+        has_both = ~np.ma.getmaskarray(read_values(latitude)) & ~np.ma.getmaskarray(read_values(longitude))
         result["n_latlon"] = int(has_both.sum())
 
     return {f"{pass_name}_{key}": value for key, value in result.items()}
-
-
-def valid_values(variable: netCDF4.Variable) -> np.ma.MaskedArray:
-    """All values of a variable, with fill values and NaN masked.
-
-    netCDF4 masks the values equal to the variable's _FillValue attribute (and
-    outside valid_min/valid_max) by itself; masked_invalid also masks NaN.
-    """
-    return np.ma.masked_invalid(variable[:])
 
 
 def sha256_of(path: Path) -> str:
@@ -318,21 +310,6 @@ def build_summary(files: pd.DataFrame, dates: pd.DataFrame, unmatched_names: lis
             f"to {files[f'{p}_sm_max'].max():.4f} m3/m3 over all files")
     add("")
     return "\n".join(lines)
-
-
-def date_ranges(days: list[date]) -> list[str]:
-    """Group consecutive dates into readable ranges, e.g. "2019-06-20 to 2019-07-22 (33 days)"."""
-    ranges = []
-    for day in sorted(days):
-        if ranges and (day - ranges[-1][1]).days == 1:
-            ranges[-1][1] = day
-        else:
-            ranges.append([day, day])
-    texts = []
-    for start, end in ranges:
-        length = (end - start).days + 1
-        texts.append(str(start) if length == 1 else f"{start} to {end} ({length} days)")
-    return texts
 
 
 if __name__ == "__main__":

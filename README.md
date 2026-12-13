@@ -20,6 +20,17 @@ cp config/paths.example.yaml config/paths.yaml   # then edit the paths for this 
 | Step | Script | Output folder | What it does |
 |---|---|---|---|
 | 00 | `scripts/00_inventory_raw.py` | `00_inventory/` | checks the raw SMAP files |
+| 01 | `scripts/01_build_smap_cube.py` | `01_smap_cube/` | one NetCDF cube per year, by Iowa calendar date |
+
+## Tests
+
+```bash
+pytest
+```
+
+The tests check the EASE-Grid 2.0 lattice against the old lattice and the
+South Fork cell, and the UTC to Iowa time conversion on both daylight-saving
+switch dates.
 
 ## Data
 

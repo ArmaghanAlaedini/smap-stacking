@@ -10,6 +10,7 @@ config/paths.yaml
 
 # Python
 __pycache__/
+.pytest_cache/
 *.egg-info/
 .ipynb_checkpoints/
 

@@ -9,5 +9,8 @@ dependencies:
   - numpy
   - pandas
   - netcdf4
+  - xarray          # step 01: writes the NetCDF cubes
+  - pyproj          # step 01: EASE-Grid 2.0 coordinates
   - pyyaml
+  - pytest          # tests/
   - pip

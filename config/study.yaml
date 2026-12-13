@@ -9,21 +9,27 @@ smap:
   product: SPL3SMP_E
   crid: R19240                # NSIDC release of version 6; every raw file should have it
   passes: [am, pm]
-  # Variables read from each pass, named as in the AM group.
-  # The PM group has the same variables with "_pm" added to the name.
+  # Every variable the pipeline reads from each pass; step 00 checks they exist.
+  # Names as in the AM group; the PM group has the same names with "_pm" added.
+  # Bit tables: SPL3SMP_E v6 user guide, Tables A-2 and A-3.
   variables:
-    - soil_moisture           # m3/m3
-    - retrieval_qual_flag     # bit flags of the soil moisture retrieval
-    - surface_flag            # bit flags of surface conditions (water, urban, frozen, ...)
-    - tb_time_seconds         # observation time of each pixel
-    - latitude
-    - longitude
+    - soil_moisture           # m3/m3, DCA retrieval
+    - retrieval_qual_flag     # bit flags of the retrieval (Table A-2)
+    - surface_flag            # bit flags of surface conditions (Table A-3)
+    - surface_temperature     # effective soil temperature, K (for the 4 degree C rule)
+    - tb_time_utc             # observation time of the pixel, UTC text
     - EASE_row_index          # position of the pixel on the global 9 km grid
     - EASE_column_index
+  # The variables step 01 copies into the cube, unchanged.
+  cube_variables: [soil_moisture, retrieval_qual_flag, surface_flag, surface_temperature]
 
-extract_period:               # dates turned into data cubes (step 01)
-  start: 2015-03-31
-  end: 2025-12-31
+time_zone: America/Chicago    # Iowa local time; CST or CDT is chosen by the date
+
+lattice: centres_in_bbox      # cells whose centre is inside bbox_lonlat: 42 x 86, as in the old lattice
+
+extract_period:               # Iowa dates step 01 writes. Pixels observed on an
+  start: 2015-03-31           # Iowa date before start or after end are left out
+  end: 2025-12-31             # and counted in the step 01 summary.
 
 study_period:                 # dates the models use
   start: 2015-03-31
