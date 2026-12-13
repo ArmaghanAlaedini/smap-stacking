@@ -34,3 +34,18 @@ extract_period:               # Iowa dates step 01 writes. Pixels observed on an
 study_period:                 # dates the models use
   start: 2015-03-31
   end: 2021-12-31
+
+# Step 02: one status per pixel, date and pass (decided 2026-12-13).
+#   observed  use the SMAP value as it is
+#   fill      a gap the models fill; every pixel with no pass that day is fill
+#   empty     leave without a value
+# When several rules match one pixel, empty beats fill beats observed.
+# Bits are positions in surface_flag (user guide Table A-3); their values are in the comments.
+flag_rules:
+  urban:            {surface_bits: [3],    status: empty}      # 8: urban fraction above 0.25
+  open_water:       {surface_bits: [0, 1], status: empty}      # 1, 2: water fraction above 0.05
+  coast:            {surface_bits: [2],    status: empty}      # 4: next to a large water body
+  frozen_or_snow:   {surface_bits: [5, 8], status: empty}      # 32: snow; 256: frozen ground (model)
+  rain_at_overpass: {surface_bits: [4],    status: fill}       # 16: rain above 1 mm/h at the pass
+  dense_vegetation: {surface_bits: [10],   status: observed}   # 1024: vegetation water above 5 kg/m2
+ignored_surface_bits: [7]   # 128: radiometer freeze/thaw, not validated south of 45 N

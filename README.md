@@ -21,6 +21,7 @@ cp config/paths.example.yaml config/paths.yaml   # then edit the paths for this 
 |---|---|---|---|
 | 00 | `scripts/00_inventory_raw.py` | `00_inventory/` | checks the raw SMAP files |
 | 01 | `scripts/01_build_smap_cube.py` | `01_smap_cube/` | one NetCDF cube per year, by Iowa calendar date |
+| 02 | `scripts/02_pixel_status.py` | `02_pixel_status/` | status of every pixel (observed, fill, empty) and the rule that decided it |
 
 ## Tests
 
