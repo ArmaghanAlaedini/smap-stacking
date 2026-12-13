@@ -1,6 +1,6 @@
 # Where the data are on this machine.
-# Copy this file to paths.yaml and edit it. paths.yaml is not committed,
-# because each machine (laptop, Nova) has its own paths.
+# Copy this file to paths.yaml and edit it. My original paths.yaml is not committed,
+# Adjust it to your own machine.
 #
 # "~" means your home folder. A relative path is read relative to data_root.
 
