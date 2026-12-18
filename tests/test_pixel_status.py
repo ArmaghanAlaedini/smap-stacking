@@ -9,12 +9,12 @@ import pytest
 from smapstack.pixel_status import assign_status, rules_from_settings
 
 FLAG_RULES = {
-    "urban": {"surface_bits": [3], "status": "empty"},
-    "open_water": {"surface_bits": [0, 1], "status": "empty"},
-    "coast": {"surface_bits": [2], "status": "empty"},
-    "frozen_or_snow": {"surface_bits": [5, 8], "status": "empty"},
+    "urban": {"surface_bits": [3], "status": "no_fill"},
+    "open_water": {"surface_bits": [0, 1], "status": "no_fill"},
+    "coast": {"surface_bits": [2], "status": "no_fill"},
+    "frozen_or_snow": {"surface_bits": [5, 8], "status": "no_fill"},
     "rain_at_overpass": {"surface_bits": [4], "status": "fill"},
-    "dense_vegetation": {"surface_bits": [10], "status": "observed"},
+    "dense_vegetation": {"surface_bits": [10], "status": "use"},
 }
 IGNORED = [7]
 RULES = rules_from_settings(FLAG_RULES)
@@ -27,7 +27,7 @@ def label(observed, has_sm, qual, surface):
     return int(status[0]), NAMES[rule[0]]
 
 
-def test_recommended_is_observed():
+def test_recommended_is_use():
     assert label(True, True, 0, 0) == (0, "recommended")
     assert label(True, True, 8, 0) == (0, "recommended")          # 8: freeze/thaw retrieval failed only
 
@@ -36,7 +36,7 @@ def test_no_pass_is_fill():
     assert label(False, False, 65534, 65534) == (1, "no_pass")
 
 
-def test_dense_vegetation_is_observed():
+def test_dense_vegetation_is_use():
     assert label(True, True, 1, 1024) == (0, "dense_vegetation")
 
 
@@ -48,7 +48,7 @@ def test_dense_vegetation_and_rain_is_fill():
     assert label(True, True, 1, 1024 + 16) == (1, "rain_at_overpass")
 
 
-def test_urban_water_coast_frozen_are_empty():
+def test_urban_water_coast_frozen_are_no_fill():
     assert label(True, True, 1, 8) == (2, "urban")
     assert label(True, True, 1, 1 + 2) == (2, "open_water")
     assert label(True, True, 0, 4) == (2, "coast")
@@ -64,7 +64,7 @@ def test_skipped_retrievals():
     assert label(True, False, 7, 0) == (1, "no_retrieval")
     assert label(True, False, 15, 128 + 8) == (2, "urban")        # the skipped urban pixel in the deck
     assert label(True, False, 7, 16) == (1, "rain_at_overpass")
-    assert label(True, False, 7, 1024) == (1, "no_retrieval")     # no value, so it cannot be observed
+    assert label(True, False, 7, 1024) == (1, "no_retrieval")     # no value, so it cannot be used
 
 
 def test_not_recommended_without_a_listed_reason_is_fill():

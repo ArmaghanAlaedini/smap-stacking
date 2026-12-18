@@ -3,10 +3,10 @@
 02_pixel_status.py
 
 Give every pixel of the step 01 cube, on every Iowa date and pass, one status:
-    0 observed   use the SMAP value as it is
-    1 fill       a gap the models fill: every pixel with no pass that day, and
-                 the flagged pixels whose rule says fill
-    2 empty      leave without a value
+    0 use        the SMAP value is used as it is
+    1 fill       no SMAP value is used and the models fill the pixel: every pixel
+                 with no value that day, and the flagged pixels whose rule says fill
+    2 no_fill    flagged; no SMAP value is used and the pixel stays without a value
 and record which rule decided it. The rules are in config/study.yaml
 (flag_rules, ignored_surface_bits); the logic is in src/smapstack/pixel_status.py.
 
@@ -140,7 +140,7 @@ def to_dataset(cube: xr.Dataset, status, rule, rules, ignored, cube_file: Path, 
     rules_text = "; ".join(f"{r.name}: {r.status}" + (f" (surface bits {list(r.surface_bits)})" if r.surface_bits else "")
                            for r in rules)
     attrs = {
-        "title": "Status of every SMAP pixel over Iowa: observed, fill or empty",
+        "title": "Status of every SMAP pixel: use, fill or no_fill",
         "rules": rules_text,
         "ignored_surface_bits": str(ignored),
         "source_cube": str(cube_file),

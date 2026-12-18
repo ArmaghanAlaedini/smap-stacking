@@ -36,16 +36,36 @@ study_period:                 # dates the models use
   end: 2021-12-31
 
 # Step 02: one status per pixel, date and pass (decided 2026-12-13).
-#   observed  use the SMAP value as it is
-#   fill      a gap the models fill; every pixel with no pass that day is fill
-#   empty     leave without a value
-# When several rules match one pixel, empty beats fill beats observed.
+#   use       the SMAP value is used as it is
+#   fill      no SMAP value is used and the models fill the pixel;
+#             every pixel with no value that day is fill
+#   no_fill   no SMAP value is used and the pixel stays without a value
+# When several rules match one pixel, no_fill beats fill beats use.
 # Bits are positions in surface_flag (user guide Table A-3); their values are in the comments.
 flag_rules:
-  urban:            {surface_bits: [3],    status: empty}      # 8: urban fraction above 0.25
-  open_water:       {surface_bits: [0, 1], status: empty}      # 1, 2: water fraction above 0.05
-  coast:            {surface_bits: [2],    status: empty}      # 4: next to a large water body
-  frozen_or_snow:   {surface_bits: [5, 8], status: empty}      # 32: snow; 256: frozen ground (model)
+  urban:            {surface_bits: [3],    status: no_fill}    # 8: urban fraction above 0.25
+  open_water:       {surface_bits: [0, 1], status: no_fill}    # 1, 2: water fraction above 0.05
+  coast:            {surface_bits: [2],    status: no_fill}    # 4: next to a large water body
+  frozen_or_snow:   {surface_bits: [5, 8], status: no_fill}    # 32: snow; 256: frozen ground (model)
   rain_at_overpass: {surface_bits: [4],    status: fill}       # 16: rain above 1 mm/h at the pass
-  dense_vegetation: {surface_bits: [10],   status: observed}   # 1024: vegetation water above 5 kg/m2
+  dense_vegetation: {surface_bits: [10],   status: use}        # 1024: vegetation water above 5 kg/m2
 ignored_surface_bits: [7]   # 128: radiometer freeze/thaw, not validated south of 45 N
+
+# Points drawn on the check maps, to see that the grid sits in the right place
+# (urban cells should cover the cities, the South Fork cell should be marked).
+reference_points:
+  - {name: Des Moines,   lon: -93.62, lat: 41.59}
+  - {name: Omaha,        lon: -95.93, lat: 41.26}
+  - {name: Cedar Rapids, lon: -91.67, lat: 41.98}
+  - {name: Davenport,    lon: -90.58, lat: 41.52}
+  - {name: Sioux City,   lon: -96.40, lat: 42.50}
+  - {name: South Fork,   lon: -93.41, lat: 42.42}
+
+# Figures: one soil moisture colour scale for every date and every figure.
+figures:
+  soil_moisture_range: [0.0, 0.7]   # m3/m3; viridis reversed, yellow = 0, dark blue = 0.7
+
+# Figures: one soil moisture colour scale for every date and pass,
+# viridis reversed (yellow = 0, dark blue = top of the range), m3/m3.
+figures:
+  soil_moisture_range: [0.0, 0.7]
