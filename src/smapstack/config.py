@@ -8,13 +8,15 @@ Every script starts with  cfg = load_config()  and reads what it needs from cfg.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -50,11 +52,46 @@ def load_config(
             "config/paths.yaml and set the paths for this machine."
         )
     study = _read_yaml(study_file)
+    check_study(study, study_file)
     paths = _read_yaml(paths_file)
 
     data_root = Path(paths["data_root"]).expanduser()
     raw_smap = _resolve(paths["raw_smap"], base=data_root)
     return Config(study=study, study_file=study_file, data_root=data_root, raw_smap=raw_smap)
+
+
+def check_study(study: dict[str, Any], study_file: Path) -> None:
+    """Stop early, with a clear message, on settings every step relies on."""
+    name = str(study.get("area", {}).get("name", ""))
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        raise ValueError(f"{study_file}: area.name {name!r} must use only letters, digits, _ or -")
+    try:
+        ZoneInfo(str(study.get("time_zone")))
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(f"{study_file}: time_zone {study.get('time_zone')!r} is not a known time zone "
+                         "name (examples: America/Chicago, Europe/Berlin, Asia/Kolkata)") from None
+    for old in ("extract_period", "study_period"):
+        if old in study:
+            raise ValueError(f"{study_file}: {old} was replaced by period (one start and end for every step)")
+    start, end = study.get("period", {}).get("start"), study.get("period", {}).get("end")
+    if not (isinstance(start, date) and isinstance(end, date)) or end < start:
+        raise ValueError(f"{study_file}: period needs start and end dates (YYYY-MM-DD), start before end")
+
+
+def period(study: dict[str, Any]) -> tuple[date, date]:
+    """First and last local date of the study."""
+    return study["period"]["start"], study["period"]["end"]
+
+
+def period_years(study: dict[str, Any]) -> list[int]:
+    """Every calendar year the period touches."""
+    start, end = period(study)
+    return list(range(start.year, end.year + 1))
+
+
+def cube_file_name(study: dict[str, Any], year: int) -> str:
+    """Name of the step 01 cube of one year, e.g. smap_iowa_2018.nc."""
+    return f"smap_{study['area']['name']}_{year}.nc"
 
 
 def write_run_info(cfg: Config, out_dir: Path) -> None:

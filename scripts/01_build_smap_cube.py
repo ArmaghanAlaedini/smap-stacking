@@ -3,18 +3,24 @@
 01_build_smap_cube.py
 
 Turn the daily raw SMAP files (one per UTC date) into one NetCDF file per
-year, organized by Iowa calendar date.
+year, organized by local calendar date of the study area.
 
-How a pixel finds its Iowa date
+How a pixel finds its local date
     Every pixel carries its own observation time (tb_time_utc). The script
-    converts it to Iowa local time with the America/Chicago time zone (CST or
-    CDT, whichever applies on that date) and stores the pixel under that local
-    date. Over Iowa this gives:
-        AM pixels of UTC file D                       -> Iowa date D, morning
-        PM pixels of UTC file D, before 00:00 UTC     -> Iowa date D, evening
-        PM pixels of UTC file D, from 00:00 UTC on    -> Iowa date D-1, evening
-    So Iowa date D is built from UTC files D and D+1. An Iowa evening is only
-    certain to be complete when both files exist; source_status records this.
+    converts it to local time with the time zone of study.yaml (daylight
+    saving follows the date) and stores the pixel under that local date.
+    A local date can therefore take pixels from the UTC file of the same
+    date, the date before (east of Greenwich) or the date after (west of it),
+    so local date D is built from UTC files D-1, D and D+1. Over Iowa:
+        AM pixels of UTC file D                       -> local date D, morning
+        PM pixels of UTC file D, before 00:00 UTC     -> local date D, evening
+        PM pixels of UTC file D, from 00:00 UTC on    -> local date D-1, evening
+
+Which UTC files a pass needs
+    Read from the data, not assumed: the file offsets (file date minus local
+    date) of the pixels each pass actually has in the year. Over Iowa that
+    gives AM: same date; PM: same date and next date. source_status then says,
+    for each local date and pass, whether all, some or none of those files exist.
 
 What is kept unchanged
     The variables in study.yaml smap.cube_variables (soil_moisture,
@@ -27,34 +33,35 @@ Checks (the script stops with a message if one fails)
       no unreadable file;
     - every file covers the same window of the global grid;
     - every pixel with soil moisture has an observation time;
-    - AM pixels fall on their file's date, PM pixels on the file's date or the
-      day before;
+    - every pixel falls on a local date at most one day from its file's date
+      (if not, time_zone in study.yaml does not fit the area);
     - no two retrievals land on the same cell, date and pass;
     - each file's soil moisture count equals the count in the inventory.
 
 Inputs
     raw SPL3SMP_E files (config/paths.yaml: raw_smap)
     <data_root>/00_inventory/raw_files.csv
-    config/study.yaml: area.bbox_lonlat, smap, time_zone, lattice, extract_period
+    config/study.yaml: area, smap, time_zone, lattice, period
 
-Outputs, in <data_root>/01_smap_cube/
-    smap_iowa_<year>.nc       cube of one Iowa year (layout below)
+Outputs, in <data_root>/01_smap_cube/ (<area> is area.name in study.yaml)
+    smap_<area>_<year>.nc     cube of one year (layout below)
     files_<year>.csv          one row per UTC file read: where its pixels went
     summary_<year>.txt        totals and checks in plain text
     run_info.txt, study_used.yaml
 
-Layout of smap_iowa_<year>.nc
-    dimensions   date (Iowa), pass (am, pm), y (lattice rows), x (lattice columns)
+Layout of smap_<area>_<year>.nc
+    dimensions   date (local), pass (am, pm), y (lattice rows), x (lattice columns)
     soil_moisture, retrieval_qual_flag,
     surface_flag, surface_temperature   (date, pass, y, x)  copied from the raw files
-    obs_time_local      (date, pass, y, x)  Iowa clock time of the observation
-    utc_offset_hours    (date, pass, y, x)  -6 (CST) or -5 (CDT); UTC = local time - offset
-    source_file_offset  (date, pass, y, x)  0 = from the UTC file of the same date, 1 = from the next one
-    source_status       (date, pass)        which of the needed UTC files exist (codes in the file)
+    obs_time_local      (date, pass, y, x)  local clock time of the observation
+    utc_offset_minutes  (date, pass, y, x)  local time minus UTC (Iowa: -360 CST, -300 CDT)
+    source_file_offset  (date, pass, y, x)  date of the raw file minus local date:
+                                            -1 previous date, 0 same date, 1 next date
+    source_status       (date, pass)        whether the UTC files the pass needs exist
     coordinates          x, y (EASE-Grid 2.0 m), ease_row, ease_col, lat (y), lon (x), crs
 
 Run
-    python scripts/01_build_smap_cube.py                  every year of extract_period
+    python scripts/01_build_smap_cube.py                  every year of the period
     python scripts/01_build_smap_cube.py --years 2018     one year (or several: --years 2018 2019)
 """
 
@@ -72,22 +79,16 @@ import xarray as xr
 from pyproj import CRS
 
 from smapstack import grid
-from smapstack.config import Config, git_commit, load_config, write_run_info
-from smapstack.iowa_time import count_unreadable_ms, parse_utc, read_time_text, to_local
+from smapstack.config import Config, cube_file_name, git_commit, load_config, period, period_years, write_run_info
+from smapstack.local_time import (FILE_STATUS_MEANINGS, NO_OFFSET, count_unreadable_ms, file_status,
+                                  needed_file_offsets, parse_utc, read_time_text, to_local)
 from smapstack.reporting import date_ranges
 from smapstack.smap_raw import group_name, read_values, variable_name
 
 STEP = "01_smap_cube"
 INVENTORY_STEP = "00_inventory"
 ONE_DAY = np.timedelta64(1, "D")
-
-# source_status codes, stored in the cube with these meanings
-STATUS_MEANINGS = [
-    "all_needed_utc_files_present",     # 0
-    "utc_file_of_same_date_missing",    # 1  (PM: the evening may be incomplete)
-    "utc_file_of_next_date_missing",    # 2  (PM: the evening may be incomplete)
-    "all_needed_utc_files_missing",     # 3
-]
+NO_SOURCE = np.int8(-128)            # source_file_offset where there is no observation
 
 # Where an observed pixel of a raw file went. The counts add up to n_observed.
 DESTINATIONS = ["placed", "outside_lattice", "other_year", "before_start", "after_end"]
@@ -111,13 +112,11 @@ def main() -> None:
     lattice_rows, lattice_cols = grid.lattice_in_bbox(study["area"]["bbox_lonlat"])
     template = find_template(sorted(files_by_date.items()), study)
 
-    start = np.datetime64(study["extract_period"]["start"], "D")
-    end = np.datetime64(study["extract_period"]["end"], "D")
-    first_year, last_year = start.astype(object).year, end.astype(object).year
-    years = args.years or list(range(first_year, last_year + 1))
-    outside = [y for y in years if not first_year <= y <= last_year]
+    start, end = (np.datetime64(day, "D") for day in period(study))
+    years = args.years or period_years(study)
+    outside = [y for y in years if y not in period_years(study)]
     if outside:
-        raise StepError(f"--years {outside} lie outside extract_period {start} to {end}")
+        raise StepError(f"--years {outside} lie outside the period {start} to {end} (study.yaml)")
 
     for year in years:
         print(f"building {year}")
@@ -127,9 +126,9 @@ def main() -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Build the Iowa-date SMAP cubes.")
+    parser = argparse.ArgumentParser(description="Build the SMAP cubes by local date.")
     parser.add_argument("--years", type=int, nargs="+", default=None,
-                        help="Iowa years to build (default: every year of extract_period)")
+                        help="years to build (default: every year of the period in study.yaml)")
     return parser.parse_args()
 
 
@@ -254,12 +253,12 @@ def build_year(year: int, start: np.datetime64, end: np.datetime64, files_by_dat
     cube = {name: np.full(shape, template.fills[name], dtype=template.dtypes[name])
             for name in study["smap"]["cube_variables"]}
     obs_time_local = np.full(shape, np.datetime64("NaT", "ms"))
-    utc_offset = np.zeros(shape, dtype=np.int8)
-    source_offset = np.full(shape, -1, dtype=np.int8)
+    utc_offset = np.full(shape, NO_OFFSET, dtype=np.int16)
+    source_offset = np.full(shape, NO_SOURCE, dtype=np.int8)
 
-    # Iowa dates first..last need the UTC files first..last+1.
+    # Local dates first..last can take pixels from the UTC files first-1..last+1.
     report = []
-    for file_date in np.arange(first, last + 2 * ONE_DAY, dtype="datetime64[D]"):
+    for file_date in np.arange(first - ONE_DAY, last + 2 * ONE_DAY, dtype="datetime64[D]"):
         path = files_by_date.get(file_date.astype(object))
         if path is None:
             continue
@@ -276,15 +275,17 @@ def build_year(year: int, start: np.datetime64, end: np.datetime64, files_by_dat
             row.update({f"{pass_name}_{key}": value for key, value in counts.items()})
         report.append(row)
 
-    status = source_status(dates, passes, files_by_date)
+    needs = {pass_name: needed_file_offsets(np.unique(source_offset[:, k][source_offset[:, k] != NO_SOURCE]))
+             for k, pass_name in enumerate(passes)}
+    status = np.stack([file_status(dates, needs[p], files_by_date) for p in passes], axis=1)
     dataset = to_dataset(dates, passes, lattice_rows, lattice_cols, cube, obs_time_local,
-                         utc_offset, source_offset, status, study, cfg)
-    write_netcdf(dataset, out_dir / f"smap_iowa_{year}.nc", template)
+                         utc_offset, source_offset, status, needs, study, cfg)
+    write_netcdf(dataset, out_dir / cube_file_name(study, year), template)
 
     files = pd.DataFrame(report)
     files.to_csv(out_dir / f"files_{year}.csv", index=False)
-    summary = build_summary(year, dates, passes, files, status, cube, template, files_by_date,
-                            lattice_rows, lattice_cols)
+    summary = build_summary(year, dates, passes, files, status, needs, cube, template, files_by_date,
+                            lattice_rows, lattice_cols, study)
     (out_dir / f"summary_{year}.txt").write_text(summary)
     print(summary)
 
@@ -294,7 +295,7 @@ def place_pass(raw: RawPass, pass_name: str, k: int, file_date: np.datetime64, p
                lattice_rows: np.ndarray, lattice_cols: np.ndarray, template: Template, time_zone: str,
                cube: dict, obs_time_local: np.ndarray, utc_offset: np.ndarray,
                source_offset: np.ndarray) -> dict[str, int]:
-    """Put the observed pixels of one pass of one UTC file on their Iowa dates. Returns counts."""
+    """Put the observed pixels of one pass of one UTC file on their local dates. Returns counts."""
     label = f"{path.name} {pass_name.upper()}"
     if raw.window is not None and raw.window != template.window:
         raise StepError(f"{label}: grid window starts at {raw.window}, other files at {template.window}")
@@ -309,12 +310,11 @@ def place_pass(raw: RawPass, pass_name: str, k: int, file_date: np.datetime64, p
     if (has_sm & ~observed).any():
         raise StepError(f"{label}: {int((has_sm & ~observed).sum())} pixels have soil moisture "
                         "but no readable observation time")
-    allowed = [file_date] if pass_name == "am" else [file_date - ONE_DAY, file_date]
-    off_date = observed & ~np.isin(local_date, allowed)
+    off_date = observed & ~np.isin(local_date, [file_date - ONE_DAY, file_date, file_date + ONE_DAY])
     if off_date.any():
         example = local_time[off_date][0]
-        raise StepError(f"{label}: {int(off_date.sum())} pixels fall on an unexpected Iowa date "
-                        f"(for example observed {example} Iowa time)")
+        raise StepError(f"{label}: {int(off_date.sum())} pixels fall more than one day from the file's "
+                        f"date (for example observed {example} local time). Check time_zone in study.yaml.")
 
     # Raw window position -> lattice position.
     row0, col0 = template.window
@@ -345,32 +345,18 @@ def place_pass(raw: RawPass, pass_name: str, k: int, file_date: np.datetime64, p
 
     counts = {"n_observed": int(observed.sum())}
     counts.update({f"n_{name}": int(mask.sum()) for name, mask in where.items()})
-    counts["n_previous_evening"] = int((observed & (local_date == file_date - ONE_DAY)).sum())
+    counts["n_local_date_before_file"] = int((observed & in_lattice & (local_date == file_date - ONE_DAY)).sum())
+    counts["n_local_date_after_file"] = int((observed & in_lattice & (local_date == file_date + ONE_DAY)).sum())
     counts["n_sm"] = int(has_sm.sum())
     counts["n_sm_placed"] = int((has_sm & where["placed"]).sum())
     counts["n_time_ms_unreadable"] = count_unreadable_ms(raw.time_text)
     return counts
 
 
-def source_status(dates: np.ndarray, passes: list[str], files_by_date: dict) -> np.ndarray:
-    """Code per (date, pass): AM needs UTC file D; PM needs UTC files D and D+1."""
-    status = np.zeros((len(dates), len(passes)), dtype=np.int8)
-    for n, day in enumerate(dates):
-        has_same = day.astype(object) in files_by_date
-        has_next = (day + ONE_DAY).astype(object) in files_by_date
-        for k, pass_name in enumerate(passes):
-            if pass_name == "am":
-                status[n, k] = 0 if has_same else 3
-            else:
-                status[n, k] = {(True, True): 0, (False, True): 1, (True, False): 2, (False, False): 3}[
-                    (has_same, has_next)]
-    return status
-
-
 # ---------------------------------------------------------------- writing
 
 def to_dataset(dates, passes, lattice_rows, lattice_cols, cube, obs_time_local, utc_offset,
-               source_offset, status, study, cfg) -> xr.Dataset:
+               source_offset, status, needs, study, cfg) -> xr.Dataset:
     dims = ("date", "pass", "y", "x")
     data_vars = {}
     for name, values in cube.items():
@@ -380,29 +366,31 @@ def to_dataset(dates, passes, lattice_rows, lattice_cols, cube, obs_time_local, 
             "grid_mapping": "crs",
         })
     data_vars["obs_time_local"] = (dims, obs_time_local, {
-        "long_name": f"observation time of the pixel, Iowa clock time ({study['time_zone']})",
-        "comment": "UTC = obs_time_local - utc_offset_hours. Where SMAP wrote *** for the "
+        "long_name": f"observation time of the pixel, local clock time ({study['time_zone']})",
+        "comment": "UTC = obs_time_local - utc_offset_minutes. Where SMAP wrote *** for the "
                    "milliseconds, the time is stored with .000 (at most 1 s early).",
         "grid_mapping": "crs",
     })
-    data_vars["utc_offset_hours"] = (dims, utc_offset, {
-        "long_name": "local time minus UTC, hours (-6 CST, -5 CDT); 0 where no observation",
+    data_vars["utc_offset_minutes"] = (dims, utc_offset, {
+        "long_name": "local time minus UTC, minutes (Iowa: -360 CST, -300 CDT); missing where no observation",
         "grid_mapping": "crs",
     })
     data_vars["source_file_offset"] = (dims, source_offset, {
-        "long_name": "UTC date of the raw file minus Iowa date, days (0 same date, 1 next date); -1 where no observation",
+        "long_name": "UTC date of the raw file minus local date, days (-1 previous date, 0 same date, "
+                     "1 next date); missing where no observation",
         "grid_mapping": "crs",
     })
     data_vars["source_status"] = (("date", "pass"), status, {
-        "long_name": "which raw files this Iowa date and pass needed and found",
-        "flag_values": np.arange(len(STATUS_MEANINGS), dtype=np.int8),
-        "flag_meanings": " ".join(STATUS_MEANINGS),
-        "comment": "AM needs the UTC file of the same date; PM needs the UTC files of the same and the next date",
+        "long_name": "whether the raw UTC files this local date and pass needs exist",
+        "flag_values": np.arange(len(FILE_STATUS_MEANINGS), dtype=np.int8),
+        "flag_meanings": " ".join(FILE_STATUS_MEANINGS),
+        "comment": "files needed, as days from the local date, read from this year's data: "
+                   + "; ".join(f"{p}: {needs[p]}" for p in passes),
     })
     data_vars["crs"] = ((), np.int8(0), CRS.from_epsg(grid.EPSG).to_cf())
 
     coords = {
-        "date": ("date", dates.astype("datetime64[ns]"), {"long_name": f"Iowa calendar date ({study['time_zone']})"}),
+        "date": ("date", dates.astype("datetime64[ns]"), {"long_name": f"local calendar date ({study['time_zone']})"}),
         "pass": ("pass", np.array(passes)),
         "y": ("y", grid.row_to_y(lattice_rows), {"units": "m", "standard_name": "projection_y_coordinate"}),
         "x": ("x", grid.col_to_x(lattice_cols), {"units": "m", "standard_name": "projection_x_coordinate"}),
@@ -412,10 +400,11 @@ def to_dataset(dates, passes, lattice_rows, lattice_cols, cube, obs_time_local, 
         "lon": ("x", grid.col_to_lon(lattice_cols), {"units": "degrees_east", "long_name": "longitude of cell centres"}),
     }
     attrs = {
-        "title": "SMAP SPL3SMP_E soil moisture over Iowa, arranged by Iowa calendar date",
+        "title": f"SMAP {study['smap']['product']} soil moisture over {study['area']['name']}, "
+                 "arranged by local calendar date",
         "product": f"{study['smap']['product']} {study['smap']['crid']}",
         "time_zone": study["time_zone"],
-        "iowa_date_rule": "each pixel is placed on the Iowa date of its own tb_time_utc",
+        "local_date_rule": "each pixel is placed on the local date of its own tb_time_utc",
         "lattice": f"{study['lattice']} {study['area']['bbox_lonlat']}",
         "created_by": "scripts/01_build_smap_cube.py",
         "git_commit": git_commit(),
@@ -438,7 +427,11 @@ def write_netcdf(dataset: xr.Dataset, path: Path, template: Template) -> None:
                         "_FillValue": np.iinfo(np.int64).min})
         elif variable.dtype.kind == "f":
             enc["_FillValue"] = np.float32(np.nan)
-        elif name in ("utc_offset_hours", "source_file_offset", "source_status"):
+        elif name == "utc_offset_minutes":
+            enc["_FillValue"] = NO_OFFSET
+        elif name == "source_file_offset":
+            enc["_FillValue"] = NO_SOURCE
+        elif name == "source_status":
             enc["_FillValue"] = None
         else:
             enc["_FillValue"] = variable.dtype.type(template.fills[name])   # 65534 for the flags
@@ -449,15 +442,18 @@ def write_netcdf(dataset: xr.Dataset, path: Path, template: Template) -> None:
     temporary.replace(path)
 
 
-def build_summary(year, dates, passes, files, status, cube, template, files_by_date,
-                  lattice_rows, lattice_cols) -> str:
+def build_summary(year, dates, passes, files, status, needs, cube, template, files_by_date,
+                  lattice_rows, lattice_cols, study) -> str:
     lines = []
     add = lines.append
-    needed = np.arange(dates[0], dates[-1] + 2 * ONE_DAY, dtype="datetime64[D]")
+    offsets = sorted({o for p in passes for o in needs[p]})
+    needed = np.arange(dates[0] + min(offsets) * ONE_DAY, dates[-1] + (max(offsets) + 1) * ONE_DAY,
+                       dtype="datetime64[D]")
     missing_files = [d.astype(object) for d in needed if d.astype(object) not in files_by_date]
+    file_words = {-1: "previous date", 0: "same date", 1: "next date"}
 
-    add(f"SMAP cube, Iowa year {year}")
-    add(f"Iowa dates: {dates[0]} to {dates[-1]} ({len(dates)} days)")
+    add(f"SMAP cube, {study['area']['name']}, year {year}")
+    add(f"Local dates: {dates[0]} to {dates[-1]} ({len(dates)} days), time zone {study['time_zone']}")
     add(f"Lattice: {len(lattice_rows)} rows x {len(lattice_cols)} columns "
         f"(global rows {lattice_rows[0]}-{lattice_rows[-1]}, columns {lattice_cols[0]}-{lattice_cols[-1]})")
     add(f"UTC files needed: {len(needed)} ({needed[0]} to {needed[-1]}); read: {len(files)}; "
@@ -466,8 +462,13 @@ def build_summary(year, dates, passes, files, status, cube, template, files_by_d
         add(f"   {text}")
     add("")
 
-    add("Source status of each Iowa date and pass")
-    for code, meaning in enumerate(STATUS_MEANINGS):
+    add("UTC files each pass needs (read from this year's data)")
+    for p in passes:
+        add(f"   {p.upper()}: file of the " + " and ".join(file_words[o] for o in needs[p]))
+    add("")
+
+    add("Source status of each local date and pass")
+    for code, meaning in enumerate(FILE_STATUS_MEANINGS):
         per_pass = "   ".join(f"{p.upper()} {int((status[:, k] == code).sum())}" for k, p in enumerate(passes))
         add(f"   {meaning:<32} {per_pass}")
     add("")
@@ -483,11 +484,14 @@ def build_summary(year, dates, passes, files, status, cube, template, files_by_d
     add("   (other_year: held by the neighbouring year's cube; before_start / after_end: left out)")
     add("")
 
-    add("PM pixels observed on the Iowa evening before their UTC file's date")
-    if "pm" in passes:
-        n_prev, n_obs = int(files["pm_n_previous_evening"].sum()), int(files["pm_n_observed"].sum())
-        share = 100 * n_prev / n_obs if n_obs else 0
-        add(f"   {n_prev} of {n_obs} ({share:.1f}%)")
+    add("Pixels in the lattice whose local date differs from their UTC file's date")
+    for p in passes:
+        n_in = int(files[f"{p}_n_observed"].sum() - files[f"{p}_n_outside_lattice"].sum())
+        for key, words in (("before", "local date is the day before the file's date"),
+                           ("after", "local date is the day after the file's date")):
+            n = int(files[f"{p}_n_local_date_{key}_file"].sum())
+            share = 100 * n / n_in if n_in else 0
+            add(f"   {p.upper()}, {words}: {n} of {n_in} ({share:.1f}%)")
     add("")
 
     add('Observation times with "***" in place of the milliseconds (read as .000)')

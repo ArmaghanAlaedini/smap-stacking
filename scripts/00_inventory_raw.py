@@ -5,9 +5,14 @@
 Check the raw SMAP files before anything is built from them. Nothing is
 changed in the raw folder; the script only reads.
 
+Which files: the UTC dates from the day before period.start to the day after
+period.end (study.yaml). A local date can take pixels from the UTC file of the
+date before or after it, so those two extra days are checked too. Files of
+other dates in the folder are counted but not opened.
+
 Questions it answers (written to summary.txt)
-    1. Which dates of the extraction period have a file, which have none, and
-       does any date have more than one file?
+    1. Which needed UTC dates have a file, which have none, and does any date
+       have more than one file?
     2. Do all files come from the CRID set in study.yaml?
     3. Does every file open, and is the AM and PM grid the same shape in all files?
     4. Is every variable listed in study.yaml present in every file?
@@ -21,23 +26,24 @@ value (-9999 for numbers, 65534 for flags). No valid-range bound is applied.
 
 Inputs
     raw_smap folder (config/paths.yaml)
-    config/study.yaml: extract_period, study_period, smap.crid, smap.passes, smap.variables
+    config/study.yaml: period, smap.crid, smap.passes, smap.variables
 
 Outputs, in <data_root>/00_inventory/
     raw_files.csv             one row per raw file (columns explained in FILE_COLUMNS)
-    dates.csv                 one row per date of the extraction period, with its status
+    dates.csv                 one row per needed UTC date, with its status
     variables_first_file.txt  every group and variable of the first file
     summary.txt               answers to the five questions
     run_info.txt, study_used.yaml   how the script was run
 
 Run
-    python scripts/00_inventory_raw.py              all files
-    python scripts/00_inventory_raw.py --limit 5    first 5 files, as a quick test
+    python scripts/00_inventory_raw.py              every file the period needs
+    python scripts/00_inventory_raw.py --limit 5    first 5 of them, as a quick test
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 from pathlib import Path
 
@@ -45,11 +51,12 @@ import netCDF4
 import numpy as np
 import pandas as pd
 
-from smapstack.config import Config, load_config, write_run_info
+from smapstack.config import Config, load_config, period, write_run_info
 from smapstack.reporting import date_ranges
 from smapstack.smap_raw import group_name, parse_file_name, read_values, variable_name
 
 STEP = "00_inventory"
+ONE_DAY = dt.timedelta(days=1)
 
 # Columns of raw_files.csv. The per-pass columns are repeated for am and pm.
 FILE_COLUMNS = [
@@ -77,28 +84,27 @@ def main() -> None:
     out_dir = cfg.output_dir(STEP)
     write_run_info(cfg, out_dir)
 
-    paths = sorted(cfg.raw_smap.glob("*.nc4"))
+    first, last = needed_utc_dates(cfg)
+    all_paths = sorted(cfg.raw_smap.glob("*.nc4"))
+    if not all_paths:
+        raise SystemExit(f"No .nc4 files in {cfg.raw_smap}")
+    unmatched_names = [path.name for path in all_paths if parse_file_name(path) is None]
+    named = [path for path in all_paths if parse_file_name(path) is not None]
+    paths = [path for path in named if first <= parse_file_name(path).date <= last]
+    n_other_dates = len(named) - len(paths)
     if args.limit is not None:
         paths = paths[: args.limit]
     if not paths:
-        raise SystemExit(f"No .nc4 files in {cfg.raw_smap}")
+        raise SystemExit(f"No SPL3SMP_E file in {cfg.raw_smap} has a date from {first} to {last}")
 
     passes = cfg.study["smap"]["passes"]
     variables = cfg.study["smap"]["variables"]
 
     rows = []
-    unmatched_names = []
     for number, path in enumerate(paths, start=1):
-        row = inspect_file(path, passes, variables)
-        if row is None:
-            unmatched_names.append(path.name)
-        else:
-            rows.append(row)
+        rows.append(inspect_file(path, passes, variables))
         if number % 250 == 0 or number == len(paths):
             print(f"checked {number} of {len(paths)} files")
-
-    if not rows:
-        raise SystemExit(f"No file in {cfg.raw_smap} has an SPL3SMP_E name")
 
     columns = FILE_COLUMNS + [f"{p}_{c}" for p in passes for c in PASS_COLUMNS]
     files = pd.DataFrame(rows).reindex(columns=columns)
@@ -114,7 +120,7 @@ def main() -> None:
         first_file = cfg.raw_smap / readable.iloc[0]
         (out_dir / "variables_first_file.txt").write_text(describe_structure(first_file))
 
-    summary = build_summary(files, dates, unmatched_names, cfg, args.limit)
+    summary = build_summary(files, dates, unmatched_names, n_other_dates, cfg, args.limit)
     (out_dir / "summary.txt").write_text(summary)
     print()
     print(summary)
@@ -126,6 +132,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=None,
                         help="check only the first N files, for a quick test")
     return parser.parse_args()
+
+
+def needed_utc_dates(cfg: Config) -> tuple[dt.date, dt.date]:
+    """First and last UTC file date the period needs: one day beyond each end."""
+    start, end = period(cfg.study)
+    return start - ONE_DAY, end + ONE_DAY
 
 
 # ---------------------------------------------------------------- one file
@@ -220,11 +232,11 @@ def walk_groups(group: netCDF4.Group):
 # ---------------------------------------------------------------- all files
 
 def build_date_table(files: pd.DataFrame, cfg: Config) -> pd.DataFrame:
-    """One row per day of the extraction period: how many files it has, and its status."""
-    extract = cfg.study["extract_period"]
-    study = cfg.study["study_period"]
+    """One row per needed UTC date: how many files it has, and its status."""
+    first, last = needed_utc_dates(cfg)
+    start, end = period(cfg.study)
 
-    days = pd.date_range(extract["start"], extract["end"], freq="D").date
+    days = pd.date_range(first, last, freq="D").date
     files_per_day = files["date"].value_counts()
 
     table = pd.DataFrame({"date": days})
@@ -232,32 +244,33 @@ def build_date_table(files: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     table["status"] = np.select(
         [table["n_files"] == 0, table["n_files"] == 1], ["missing", "found"], default="duplicate"
     )
-    table["in_study_period"] = (table["date"] >= study["start"]) & (table["date"] <= study["end"])
+    table["in_period"] = (table["date"] >= start) & (table["date"] <= end)
     return table
 
 
 def build_summary(files: pd.DataFrame, dates: pd.DataFrame, unmatched_names: list[str],
-                  cfg: Config, limit: int | None) -> str:
+                  n_other_dates: int, cfg: Config, limit: int | None) -> str:
     """Plain-text answers to the five questions in the docstring."""
     smap = cfg.study["smap"]
-    extract = cfg.study["extract_period"]
+    start, end = period(cfg.study)
+    first, last = needed_utc_dates(cfg)
     lines = []
     add = lines.append
 
     add("Raw SMAP inventory")
     add(f"Folder:            {cfg.raw_smap}")
-    add(f"Extraction period: {extract['start']} to {extract['end']} ({len(dates)} days)")
+    add(f"Study period:      {start} to {end} (local dates)")
+    add(f"UTC files needed:  {first} to {last} ({len(dates)} days; one day beyond each end of the period)")
     if limit is not None:
         add(f"TEST RUN on the first {limit} files: the date counts below are not meaningful.")
     add("")
 
     add("1. Dates")
-    in_period = (files["date"] >= extract["start"]) & (files["date"] <= extract["end"])
-    add(f"   files with an SPL3SMP_E name:     {len(files)} ({files['size_bytes'].sum() / 1e9:.2f} GB)")
+    add(f"   files checked:                    {len(files)} ({files['size_bytes'].sum() / 1e9:.2f} GB)")
+    add(f"   files of other dates, not opened: {n_other_dates}")
     add(f"   .nc4 files with another name:     {len(unmatched_names)}")
     for file_name in unmatched_names:
         add(f"      {file_name}")
-    add(f"   files outside the period:         {int((~in_period).sum())}")
     add(f"   dates with one file:              {int((dates['status'] == 'found').sum())}")
     missing = dates.loc[dates["status"] == "missing", "date"]
     add(f"   dates with no file:               {len(missing)}")

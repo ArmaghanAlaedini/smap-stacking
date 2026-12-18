@@ -2,7 +2,7 @@
 """
 02_pixel_status.py
 
-Give every pixel of the step 01 cube, on every Iowa date and pass, one status:
+Give every pixel of the step 01 cube, on every local date and pass, one status:
     0 use        the SMAP value is used as it is
     1 fill       no SMAP value is used and the models fill the pixel: every pixel
                  with no value that day, and the flagged pixels whose rule says fill
@@ -17,7 +17,7 @@ Stops if a pixel carries a surface_flag bit that no rule covers, or if an
 observed pixel has no flag numbers.
 
 Inputs
-    <data_root>/01_smap_cube/smap_iowa_<year>.nc
+    <data_root>/01_smap_cube/smap_<area>_<year>.nc
     config/study.yaml: flag_rules, ignored_surface_bits
 
 Outputs, in <data_root>/02_pixel_status/
@@ -28,14 +28,14 @@ Outputs, in <data_root>/02_pixel_status/
 
 Using the result later (cube and status share the grid):
     import xarray as xr
-    cube = xr.open_dataset(".../01_smap_cube/smap_iowa_2018.nc")
+    cube = xr.open_dataset(".../01_smap_cube/smap_iowa_2018.nc")       # area iowa
     labels = xr.open_dataset(".../02_pixel_status/status_2018.nc")
     data = cube.assign(status=labels["status"], rule=labels["rule"])
     rain_code = labels["rule"].attrs["flag_meanings"].split().index("rain_at_overpass")
     rain_pixels = data.where(data["rule"] == rain_code)   # their SMAP values and flags, all dates
 
 Run
-    python scripts/02_pixel_status.py                  every year of extract_period
+    python scripts/02_pixel_status.py                  every year of the period
     python scripts/02_pixel_status.py --years 2018     one year (or several)
 """
 
@@ -49,7 +49,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from smapstack.config import Config, git_commit, load_config, write_run_info
+from smapstack.config import Config, cube_file_name, git_commit, load_config, period_years, write_run_info
 from smapstack.pixel_status import STATUS_MEANINGS, assign_status, rules_from_settings
 
 STEP = "02_pixel_status"
@@ -72,10 +72,9 @@ def main() -> None:
     out_dir = cfg.output_dir(STEP)
     write_run_info(cfg, out_dir)
 
-    period = cfg.study["extract_period"]
-    years = args.years or list(range(period["start"].year, period["end"].year + 1))
+    years = args.years or period_years(cfg.study)
     for year in years:
-        cube_file = cfg.data_root / CUBE_STEP / f"smap_iowa_{year}.nc"
+        cube_file = cfg.data_root / CUBE_STEP / cube_file_name(cfg.study, year)
         if not cube_file.is_file():
             raise StepError(f"{cube_file} not found. Run scripts/01_build_smap_cube.py --years {year} first.")
         print(f"labelling {year}")
@@ -86,7 +85,7 @@ def main() -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Give every pixel of the SMAP cube a status.")
     parser.add_argument("--years", type=int, nargs="+", default=None,
-                        help="Iowa years to label (default: every year of extract_period)")
+                        help="years to label (default: every year of the period in study.yaml)")
     return parser.parse_args()
 
 
@@ -113,7 +112,7 @@ def label_year(year: int, cube_file: Path, rules, ignored: list[int], cfg: Confi
 
     counts = count_pixels(cube, status, rule, rules)
     counts.to_csv(out_dir / f"counts_{year}.csv", index=False)
-    summary = build_summary(year, counts, rules)
+    summary = build_summary(year, counts, rules, cfg.study['area']['name'])
     (out_dir / f"summary_{year}.txt").write_text(summary)
     print(summary)
 
@@ -174,8 +173,8 @@ def count_pixels(cube: xr.Dataset, status, rule, rules) -> pd.DataFrame:
     return table.value_counts().rename("n_pixels").reset_index().sort_values(["month", "pass", "status", "rule"])
 
 
-def build_summary(year: int, counts: pd.DataFrame, rules) -> str:
-    lines = [f"Pixel status, Iowa year {year}", ""]
+def build_summary(year: int, counts: pd.DataFrame, rules, area: str) -> str:
+    lines = [f"Pixel status, {area}, year {year}", ""]
     add = lines.append
 
     add("By status (all dates)")

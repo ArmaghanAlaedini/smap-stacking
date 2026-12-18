@@ -8,8 +8,9 @@ retrievals in separate groups:
 The PM group has the same variables as the AM group with "_pm" added to each
 name (soil_moisture -> soil_moisture_pm).
 
-The date in the file name is a UTC date. Over Iowa the UTC day ends during the
-evening pass, so some PM pixels of file D were observed on the Iowa evening of D-1.
+The date in the file name is a UTC date, not a local one. Over Iowa, for
+example, the UTC day ends during the evening pass, so some PM pixels of file D
+were observed on the Iowa evening of D-1 (see local_time.py).
 """
 
 from __future__ import annotations

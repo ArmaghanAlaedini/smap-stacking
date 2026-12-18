@@ -1,8 +1,10 @@
 # Science choices of the study. Every script reads this file.
 # Nothing here depends on the machine; paths are in paths.yaml.
+# To run the pipeline for another area or other years, change area,
+# time_zone, period and reference_points (and the raw files in paths.yaml).
 
 area:
-  name: iowa
+  name: iowa                                # used in output file names: letters, digits, _ or -
   bbox_lonlat: [-97.0, 40.0, -89.0, 44.0]   # west, south, east, north
 
 smap:
@@ -23,17 +25,21 @@ smap:
   # The variables step 01 copies into the cube, unchanged.
   cube_variables: [soil_moisture, retrieval_qual_flag, surface_flag, surface_temperature]
 
-time_zone: America/Chicago    # Iowa local time; CST or CDT is chosen by the date
+# Time zone of the study area (IANA name). Every pixel is placed on the local
+# calendar date of its own observation time. Daylight saving follows the date
+# (here CST or CDT). One time zone for the whole area.
+time_zone: America/Chicago
 
 lattice: centres_in_bbox      # cells whose centre is inside bbox_lonlat: 42 x 86, as in the old lattice
 
-extract_period:               # Iowa dates step 01 writes. Pixels observed on an
-  start: 2015-03-31           # Iowa date before start or after end are left out
-  end: 2025-12-31             # and counted in the step 01 summary.
-
-study_period:                 # dates the models use
-  start: 2015-03-31
-  end: 2021-12-31
+# Local dates of the study. Every step works on these dates only. Pixels
+# observed on a local date outside the period are left out (counted in the
+# step 01 summary). Steps 00 and 01 also use the raw files of the day before
+# start and the day after end, because a local date can take pixels from the
+# UTC file of the date before or after it.
+period:
+  start: 2015-03-31           # first date of SMAP data
+  end: 2021-12-31             # end of the study (2020 or 2021, still to decide)
 
 # Step 02: one status per pixel, date and pass (decided 2026-12-13).
 #   use       the SMAP value is used as it is
@@ -64,8 +70,3 @@ reference_points:
 # Figures: one soil moisture colour scale for every date and every figure.
 figures:
   soil_moisture_range: [0.0, 0.7]   # m3/m3; viridis reversed, yellow = 0, dark blue = 0.7
-
-# Figures: one soil moisture colour scale for every date and pass,
-# viridis reversed (yellow = 0, dark blue = top of the range), m3/m3.
-figures:
-  soil_moisture_range: [0.0, 0.7]

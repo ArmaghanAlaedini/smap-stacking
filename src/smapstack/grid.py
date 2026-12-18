@@ -1,4 +1,4 @@
-"""The global 9 km EASE-Grid 2.0 that SPL3SMP_E uses, and the Iowa lattice on it.
+"""The global 9 km EASE-Grid 2.0 that SPL3SMP_E uses, and the study-area lattice on it.
 
 EASE-Grid 2.0 global (EPSG:6933) is a cylindrical equal-area projection, so
 the latitude of a cell depends only on its row and the longitude only on its
