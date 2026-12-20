@@ -16,3 +16,4 @@ __pycache__/
 
 # Slurm logs
 slurm-*.out
+logs/
