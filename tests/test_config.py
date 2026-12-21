@@ -46,3 +46,10 @@ def test_end_before_start_is_refused():
     study["period"]["end"] = dt.date(2014, 1, 1)
     with pytest.raises(ValueError, match="start before end"):
         check_study(study, STUDY_FILE)
+
+
+def test_old_cube_variables_is_refused():
+    study = valid_study()
+    study["smap"]["cube_variables"] = ["soil_moisture"]
+    with pytest.raises(ValueError, match="cube_variables was removed"):
+        check_study(study, STUDY_FILE)

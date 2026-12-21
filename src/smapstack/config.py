@@ -77,6 +77,9 @@ def check_study(study: dict[str, Any], study_file: Path) -> None:
     if not (isinstance(start, date) and isinstance(end, date)) or end < start:
         raise ValueError(f"{study_file}: period needs start and end dates (YYYY-MM-DD), start before end")
     smap = study.get("smap", {})
+    if "cube_variables" in smap:
+        raise ValueError(f"{study_file}: smap.cube_variables was removed; step 01 now copies every variable "
+                         "in smap.variables except tb_time_utc, EASE_row_index and EASE_column_index")
     targets, variables = smap.get("targets") or [], smap.get("variables") or []
     if not targets:
         raise ValueError(f"{study_file}: smap.targets must name at least one variable to fill")

@@ -33,6 +33,11 @@ FILE_NAME_PATTERN = re.compile(
 
 PASSES = ("am", "pm")
 
+# Variables that say when and where each pixel was observed. Step 01 uses them
+# to place the pixels and stores the result in its own variables, so they are
+# not copied into the cube.
+PLACEMENT_VARIABLES = ("tb_time_utc", "EASE_row_index", "EASE_column_index")
+
 # Fill values of SPL3SMP_E by data type (user guide, Table A-1), used only when
 # a variable has no _FillValue attribute of its own.
 DOCUMENTED_FILL = {"f": -9999.0, "u2": 65534, "u1": 254}
@@ -59,6 +64,11 @@ def parse_file_name(path: Path) -> RawFileName | None:
         crid=match["crid"],
         counter=int(match["counter"]),
     )
+
+
+def cube_variables(study: dict) -> list[str]:
+    """Variables step 01 copies into the cube: every one in smap.variables except the placement ones."""
+    return [name for name in study["smap"]["variables"] if name not in PLACEMENT_VARIABLES]
 
 
 def group_name(pass_name: str) -> str:

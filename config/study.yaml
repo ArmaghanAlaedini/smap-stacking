@@ -15,7 +15,9 @@ smap:
   # (TB) after SMAP's water correction, in K, at horizontal (H) and vertical (V)
   # polarization. Each one is filled on its own.
   targets: [tb_h_corrected, tb_v_corrected]
-  # Every variable the pipeline reads from each pass; step 00 checks they exist.
+  # Every variable the pipeline reads from each pass. Step 00 checks they exist;
+  # step 01 copies them, unchanged, into the cube, except the last three, which
+  # it uses to place each pixel on its local date and grid cell.
   # Names as in the AM group; the PM group has the same names with "_pm" added.
   # Tables: SPL3SMP_E v6 user guide, Appendix A. Unsuffixed retrieval fields
   # belong to SMAP's baseline algorithm (DCA).
@@ -55,8 +57,6 @@ smap:
     - tb_time_utc                 # observation time of the pixel, UTC text
     - EASE_row_index              # position of the pixel on the global 9 km grid
     - EASE_column_index
-  # The variables step 01 copies into the cube, unchanged.
-  cube_variables: [soil_moisture, retrieval_qual_flag, surface_flag, surface_temperature]
 
 # Time zone of the study area (IANA name). Every pixel is placed on the local
 # calendar date of its own observation time. Daylight saving follows the date
@@ -74,21 +74,41 @@ period:
   start: 2015-03-31           # first date of SMAP data
   end: 2021-12-31             # train 2015-2019, validate 2020, test 2021
 
-# Step 02: one status per pixel, date and pass (decided 2026-12-13).
+# Step 02: one status per target (TB H and TB V), pixel, date and pass
+# (statuses decided 2026-12-13, TB rules 2026-12-20).
 #   use       the SMAP value is used as it is
 #   fill      no SMAP value is used and the models fill the pixel;
 #             every pixel with no value that day is fill
 #   no_fill   no SMAP value is used and the pixel stays without a value
 # When several rules match one pixel, no_fill beats fill beats use.
-# Bits are positions in surface_flag (user guide Table A-3); their values are in the comments.
+# Two kinds of rules:
+#   surface_bits  bits of surface_flag (user guide Table A-3): the place, the
+#                 same for every target
+#   tb_bits       bits of the target's own TB quality flag (Table A-4): the
+#                 measurement, so H and V can differ
+# The values of the bits are in the comments.
+
+# The TB quality flag of each target.
+target_flags:
+  tb_h_corrected: tb_qual_flag_h
+  tb_v_corrected: tb_qual_flag_v
+
 flag_rules:
   urban:            {surface_bits: [3],    status: no_fill}    # 8: urban fraction above 0.25
   open_water:       {surface_bits: [0, 1], status: no_fill}    # 1, 2: water fraction above 0.05
   coast:            {surface_bits: [2],    status: no_fill}    # 4: next to a large water body
   frozen_or_snow:   {surface_bits: [5, 8], status: no_fill}    # 32: snow; 256: frozen ground (model)
   rain_at_overpass: {surface_bits: [4],    status: fill}       # 16: rain above 1 mm/h at the pass
+  tb_unusable:      {tb_bits: [0, 1, 3, 12, 15], status: fill} # 1: quality not acceptable; 2: beyond
+                                                               # physical range; 8: RFI not correctable;
+                                                               # 4096: null value; 32768: RFI-contaminated
   dense_vegetation: {surface_bits: [10],   status: use}        # 1024: vegetation water above 5 kg/m2
 ignored_surface_bits: [7]   # 128: radiometer freeze/thaw, not validated south of 45 N
+# TB warnings: the TB is used, the bits stay in the cube, and step 02 counts them.
+#   4 RFI detected (and corrected), 16 NEDT not acceptable, 32 to 512 sun, moon and
+#   galaxy corrections, 1024 atmosphere, 2048 Faraday rotation, 8192 water correction
+#   performed (information only), 16384 TA minus filtered TA above a threshold
+ignored_tb_bits: [2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14]
 
 # Points drawn on the check maps, to see that the grid sits in the right place
 # (urban cells should cover the cities, the South Fork cell should be marked).
@@ -100,6 +120,7 @@ reference_points:
   - {name: Sioux City,   lon: -96.40, lat: 42.50}
   - {name: South Fork,   lon: -93.41, lat: 42.42}
 
-# Figures: one soil moisture colour scale for every date and every figure.
+# Figures: one colour scale for every date and every figure.
 figures:
+  tb_range: [150, 300]              # K; viridis, purple = low TB (wet soil, water), yellow = high (dry)
   soil_moisture_range: [0.0, 0.7]   # m3/m3; viridis reversed, yellow = 0, dark blue = 0.7

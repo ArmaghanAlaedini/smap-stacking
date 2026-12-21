@@ -3,13 +3,14 @@
 check_day_maps.py
 
 Draw one local date of SMAP as maps, to check by eye that steps 01 and 02 put
-every pixel on the right date and in the right place. Not part of the pipeline;
-it only reads.
+every pixel on the right date and in the right place. One figure per target
+(TB H, TB V). Not part of the pipeline; it only reads.
 
 One row per overpass (AM, PM). Each row title gives the local clock time of the
 overpass, its time zone name (for Iowa CDT or CST), the offset from UTC, and the
 same moment in UTC.
-    left map    soil moisture used (one colour scale for every date, from study.yaml)
+    left map    brightness temperature used, K (one colour scale for every date,
+                from study.yaml figures.tb_range)
     right map   what happens to each pixel, in five classes:
                 observed, used
                 observed, stored in the UTC file of another date (for Iowa: "observed
@@ -25,7 +26,7 @@ SMAP flags describe the 36 km area around each 9 km cell (user guide p. 10),
 so a flagged city covers a block of cells around it, not one cell on the dot.
 
 Inputs   <data_root>/01_smap_cube/smap_<area>_<year>.nc, <data_root>/02_pixel_status/status_<year>.nc
-Output   <data_root>/checks/check_<date>.png
+Output   <data_root>/checks/check_<date>_<target>.png, e.g. check_2018-07-11_tb_h_corrected.png
 
 Run
     python scripts/check_day_maps.py                    in the first year with a cube, the date with
@@ -70,11 +71,11 @@ CLASS_COLOURS = [colour for _, colour in sorted((code, colour) for code, colour,
 
 # How the rules of step 02 are named on the figure
 RULE_TEXT = {
-    "recommended": "recommended quality",
+    "usable": "usable TB",
     "dense_vegetation": "dense vegetation flag",
     "no_pass": "no overpass",
-    "no_retrieval": "overpass but no retrieval",
-    "not_recommended_other": "poor quality",
+    "no_tb": "overpass but no TB",
+    "tb_unusable": "TB quality not acceptable",
     "rain_at_overpass": "rain at overpass",
     "urban": "urban",
     "open_water": "open water",
@@ -89,18 +90,19 @@ def main() -> None:
     year = int(args.date[:4]) if args.date else (args.year or first_year_with_cube(cfg))
     cube = xr.open_dataset(cfg.data_root / "01_smap_cube" / cube_file_name(cfg.study, year))
     labels = xr.open_dataset(cfg.data_root / "02_pixel_status" / f"status_{year}.nc")
-    data = cube.assign(status=labels["status"], rule=labels["rule"])
     rule_names = labels["rule"].attrs["flag_meanings"].split()
 
-    date = np.datetime64(args.date) if args.date else busiest_moved_date(data)
-    day = data.sel(date=date)
+    date = np.datetime64(args.date) if args.date else busiest_moved_date(cube)
     date_text = str(date)[:10]
-    texts = {"when": "", "which": "another"} | moved_words(data)
+    texts = {"when": "", "which": "another"} | moved_words(cube)
 
     out_dir = cfg.output_dir("checks")
-    path = out_dir / f"check_{date_text}.png"
-    draw(day, date_text, rule_names, texts, cfg.study, path)
-    print(f"Figure written to {path}")
+    for target in labels["target"].values:
+        one_target = labels.sel(target=target)
+        day = cube.assign(status=one_target["status"], rule=one_target["rule"]).sel(date=date)
+        path = out_dir / f"check_{date_text}_{target}.png"
+        draw(day, str(target), date_text, rule_names, texts, cfg.study, path)
+        print(f"Figure written to {path}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -161,10 +163,15 @@ def time_label(one: xr.Dataset, time_zone: str, date_text: str) -> str:
             f"which is {utc_text(utc.min())} to {utc_text(utc.max())}")
 
 
+def target_label(target: str) -> str:
+    """Short name of a target on the figure, e.g. tb_h_corrected -> TB H."""
+    return {"tb_h_corrected": "TB H", "tb_v_corrected": "TB V"}.get(target, target)
+
+
 def classify(one: xr.Dataset, rule_names: list[str]) -> np.ndarray:
     """Class code of every pixel (see CLASSES)."""
     status, rule = one["status"].values, one["rule"].values
-    not_observed = np.isin(rule, [rule_names.index("no_pass"), rule_names.index("no_retrieval")])
+    not_observed = np.isin(rule, [rule_names.index("no_pass"), rule_names.index("no_tb")])
     offset = one["source_file_offset"].values
     other_file = (offset != 0) & ~np.isnan(offset)
     return np.select(
@@ -187,36 +194,42 @@ def count_lines(code: np.ndarray, rule: np.ndarray, rule_names: list[str], texts
     return "\n".join(lines)
 
 
-def value_line(sm: np.ndarray, sm_max: float) -> str:
-    if not np.isfinite(sm).any():
-        return "no soil moisture used"
-    text = (f"soil moisture used, m³/m³: lowest {np.nanmin(sm):.3f}, median {np.nanmedian(sm):.3f}, "
-            f"highest {np.nanmax(sm):.3f}")
-    above = int((sm > sm_max).sum())
-    return text + (f"\n{above:,} values above {sm_max} (shown in the top colour)" if above else "")
+def value_line(tb: np.ndarray, label: str, tb_min: float, tb_max: float) -> str:
+    if not np.isfinite(tb).any():
+        return f"no {label} used"
+    text = (f"{label} used, K: lowest {np.nanmin(tb):.1f}, median {np.nanmedian(tb):.1f}, "
+            f"highest {np.nanmax(tb):.1f}")
+    below, above = int((tb < tb_min).sum()), int((tb > tb_max).sum())
+    if below:
+        text += f"\n{below:,} values below {tb_min} K (shown in the bottom colour)"
+    if above:
+        text += f"\n{above:,} values above {tb_max} K (shown in the top colour)"
+    return text
 
 
-def draw(day: xr.Dataset, date_text: str, rule_names: list[str], texts: dict, study: dict, path) -> None:
+def draw(day: xr.Dataset, target: str, date_text: str, rule_names: list[str], texts: dict,
+         study: dict, path) -> None:
     lon, lat = day["lon"].values, day["lat"].values
     aspect = 1 / np.cos(np.deg2rad(lat.mean()))          # so a 9 km cell looks square
-    sm_min, sm_max = study["figures"]["soil_moisture_range"]
+    tb_min, tb_max = study["figures"]["tb_range"]
     time_zone = study["time_zone"]
+    label = target_label(target)
 
-    sm_cmap = plt.get_cmap("viridis_r").copy()          # yellow = low, dark blue = high
-    sm_cmap.set_bad("white")
+    tb_cmap = plt.get_cmap("viridis").copy()            # purple = low TB (wet), yellow = high (dry)
+    tb_cmap.set_bad("white")
     class_cmap = ListedColormap(CLASS_COLOURS)
     class_norm = BoundaryNorm(np.arange(-0.5, len(CLASS_COLOURS)), len(CLASS_COLOURS))
 
     fig = plt.figure(figsize=(18, 14))
     grid = fig.add_gridspec(6, 3, width_ratios=[1, 1, 0.62], height_ratios=[0.08, 1, 0.3, 0.08, 1, 0.3],
                             left=0.04, right=0.99, top=0.93, bottom=0.02, hspace=0.22, wspace=0.12)
-    fig.suptitle(f"SMAP soil moisture over {study['area']['name'].title()}, local date {date_text}",
-                 color=TEXT, fontsize=16, y=0.985)
+    fig.suptitle(f"SMAP brightness temperature {label} ({target}) over {study['area']['name'].title()}, "
+                 f"local date {date_text}", color=TEXT, fontsize=16, y=0.985)
 
     for r, pass_name in enumerate(day["pass"].values):
         one = day.sel(**{"pass": pass_name})
         code = classify(one, rule_names)
-        sm = np.where(np.isin(code, [0, 4]), one["soil_moisture"].values, np.nan)
+        tb = np.where(np.isin(code, [0, 4]), one[target].values, np.nan)
 
         heading = fig.add_subplot(grid[3 * r, 0:2])
         heading.axis("off")
@@ -225,10 +238,10 @@ def draw(day: xr.Dataset, date_text: str, rule_names: list[str], texts: dict, st
                      color=TEXT, fontsize=13, weight="bold", va="center")
 
         maps = [fig.add_subplot(grid[3 * r + 1, c]) for c in range(2)]
-        mesh = maps[0].pcolormesh(lon, lat, np.ma.masked_invalid(sm), cmap=sm_cmap,
-                                  vmin=sm_min, vmax=sm_max, shading="nearest")
+        mesh = maps[0].pcolormesh(lon, lat, np.ma.masked_invalid(tb), cmap=tb_cmap,
+                                  vmin=tb_min, vmax=tb_max, shading="nearest")
         maps[1].pcolormesh(lon, lat, code, cmap=class_cmap, norm=class_norm, shading="nearest")
-        maps[0].set_title("Soil moisture used", color=TEXT, fontsize=11.5)
+        maps[0].set_title(f"{label} used", color=TEXT, fontsize=11.5)
         maps[1].set_title("What happens to each pixel", color=TEXT, fontsize=11.5)
         for ax in maps:
             ax.set_aspect(aspect)
@@ -242,31 +255,33 @@ def draw(day: xr.Dataset, date_text: str, rule_names: list[str], texts: dict, st
         notes = [fig.add_subplot(grid[3 * r + 2, c]) for c in range(2)]
         for ax in notes:
             ax.axis("off")
-        notes[0].text(0.0, 0.95, value_line(sm, sm_max), color=TEXT, fontsize=9, va="top",
+        notes[0].text(0.0, 0.95, value_line(tb, label, tb_min, tb_max), color=TEXT, fontsize=9, va="top",
                       transform=notes[0].transAxes)
         notes[1].text(0.0, 0.95, count_lines(code, one["rule"].values, rule_names, texts),
                       color=TEXT, fontsize=8.5, va="top", linespacing=1.5, transform=notes[1].transAxes)
 
-    draw_legend(fig, grid[:, 2], mesh, sm_min, sm_max, texts)
+    draw_legend(fig, grid[:, 2], mesh, label, tb_min, tb_max, texts)
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
 
-def draw_legend(fig, cell, mesh, sm_min: float, sm_max: float, texts: dict) -> None:
+def draw_legend(fig, cell, mesh, label: str, tb_min: float, tb_max: float, texts: dict) -> None:
     """One legend for the whole figure: colour bar, the five classes, the black dots."""
     parts = cell.subgridspec(3, 1, height_ratios=[1.15, 0.55, 1.2], hspace=0.08)
 
     top = fig.add_subplot(parts[0])
     top.axis("off")
     at = top.transAxes
-    top.text(0.05, 0.98, "Soil moisture used (m\u00b3/m\u00b3)", color=TEXT, fontsize=12, weight="bold",
+    top.text(0.05, 0.98, f"{label} used (K)", color=TEXT, fontsize=12, weight="bold",
              va="top", transform=at)
     bar_ax = top.inset_axes([0.07, 0.22, 0.09, 0.66])
-    bar = fig.colorbar(mesh, cax=bar_ax, orientation="vertical", ticks=np.arange(sm_min, sm_max + 1e-9, 0.1))
+    bar = fig.colorbar(mesh, cax=bar_ax, orientation="vertical", extend="both",
+                       ticks=np.arange(tb_min, tb_max + 1e-9, 25))
     bar.ax.tick_params(colors=TEXT, labelsize=9)
     bar.outline.set_edgecolor("#999999")
-    top.text(0.27, 0.86, "dark blue: wet", color=TEXT, fontsize=9.5, va="center", transform=at)
-    top.text(0.27, 0.24, "yellow: dry", color=TEXT, fontsize=9.5, va="center", transform=at)
+    top.text(0.27, 0.86, "yellow: high TB, dry soil", color=TEXT, fontsize=9.5, va="center", transform=at)
+    top.text(0.27, 0.24, "purple: low TB,\nwet soil or water", color=TEXT, fontsize=9.5, va="center",
+             transform=at)
     top.add_patch(Rectangle((0.07, 0.04), 0.09, 0.08, transform=at, facecolor="white", edgecolor="#999999"))
     top.text(0.20, 0.08, "white: no value used\n(the right map shows why)", color=TEXT, fontsize=9.5,
              va="center", transform=at)

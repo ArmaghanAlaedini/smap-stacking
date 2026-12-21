@@ -23,20 +23,21 @@ Which UTC files a pass needs
     for each local date and pass, whether all, some or none of those files exist.
 
 What is kept unchanged
-    The variables in study.yaml smap.cube_variables (soil_moisture,
-    retrieval_qual_flag, surface_flag, surface_temperature) are copied as
-    stored. Only fill values become missing. No flag, range or temperature
-    rule is applied here; that is step 02.
+    Every variable in study.yaml smap.variables (the TB targets, their flags,
+    the surface flags, the inputs of SMAP's retrieval and SMAP's soil moisture)
+    is copied as stored, except tb_time_utc, EASE_row_index and
+    EASE_column_index, which place the pixels. Only fill values become
+    missing. No flag, range or temperature rule is applied here; that is step 02.
 
 Checks (the script stops with a message if one fails)
     - the inventory (step 00) lists no date with two files, no other CRID and
       no unreadable file;
     - every file covers the same window of the global grid;
-    - every pixel with soil moisture has an observation time;
+    - every pixel with a target value (smap.targets) has an observation time;
     - every pixel falls on a local date at most one day from its file's date
       (if not, time_zone in study.yaml does not fit the area);
     - no two retrievals land on the same cell, date and pass;
-    - each file's soil moisture count equals the count in the inventory.
+    - each file's count of every target equals the count in the inventory.
 
 Inputs
     raw SPL3SMP_E files (config/paths.yaml: raw_smap)
@@ -51,8 +52,7 @@ Outputs, in <data_root>/01_smap_cube/ (<area> is area.name in study.yaml)
 
 Layout of smap_<area>_<year>.nc
     dimensions   date (local), pass (am, pm), y (lattice rows), x (lattice columns)
-    soil_moisture, retrieval_qual_flag,
-    surface_flag, surface_temperature   (date, pass, y, x)  copied from the raw files
+    tb_h_corrected, tb_v_corrected, ...  (date, pass, y, x)  every copied variable, as in the raw files
     obs_time_local      (date, pass, y, x)  local clock time of the observation
     utc_offset_minutes  (date, pass, y, x)  local time minus UTC (Iowa: -360 CST, -300 CDT)
     source_file_offset  (date, pass, y, x)  date of the raw file minus local date:
@@ -83,7 +83,7 @@ from smapstack.config import Config, cube_file_name, git_commit, load_config, pe
 from smapstack.local_time import (FILE_STATUS_MEANINGS, NO_OFFSET, count_unreadable_ms, file_status,
                                   needed_file_offsets, parse_utc, read_time_text, to_local)
 from smapstack.reporting import date_ranges
-from smapstack.smap_raw import group_name, read_values, variable_name
+from smapstack.smap_raw import PLACEMENT_VARIABLES, cube_variables, group_name, read_values, variable_name
 
 STEP = "01_smap_cube"
 INVENTORY_STEP = "00_inventory"
@@ -135,11 +135,9 @@ def parse_args() -> argparse.Namespace:
 def check_settings(study: dict) -> None:
     if study.get("lattice") != "centres_in_bbox":
         raise StepError(f"lattice: {study.get('lattice')!r} is not supported; use centres_in_bbox")
-    missing = set(study["smap"]["cube_variables"]) - set(study["smap"]["variables"])
+    missing = [name for name in PLACEMENT_VARIABLES if name not in study["smap"]["variables"]]
     if missing:
-        raise StepError(f"cube_variables {sorted(missing)} are not in smap.variables")
-    if "soil_moisture" not in study["smap"]["cube_variables"]:
-        raise StepError("cube_variables must include soil_moisture")
+        raise StepError(f"smap.variables must list {missing}: step 01 places each pixel with them")
 
 
 # ---------------------------------------------------------------- inventory
@@ -175,6 +173,7 @@ def read_inventory(cfg: Config) -> pd.DataFrame:
 class RawPass:
     """One pass of one raw file, on the raw grid window."""
     data: dict[str, np.ma.MaskedArray]
+    units: dict[str, str]               # units attribute of each variable in the raw file
     time_text: np.ndarray
     window: tuple[int, int] | None      # global (row, col) of the window's first cell, None if no pixel says
 
@@ -186,6 +185,7 @@ class Template:
     shape: tuple[int, int]
     dtypes: dict[str, np.dtype] = field(default_factory=dict)
     fills: dict[str, object] = field(default_factory=dict)
+    units: dict[str, str] = field(default_factory=dict)
 
 
 def read_raw_file(path: Path, study: dict) -> dict[str, RawPass]:
@@ -201,14 +201,16 @@ def read_raw_file(path: Path, study: dict) -> dict[str, RawPass]:
                     raise StepError(f"{path.name}: {name} not found. Rerun step 00 to see which files lack it.")
                 return group.variables[name]
 
-            data = {name: read_values(get(name)) for name in study["smap"]["cube_variables"]}
+            data = {name: read_values(get(name)) for name in cube_variables(study)}
+            units = {name: str(getattr(get(name), "units", "")) for name in data}
             time_text = read_time_text(get("tb_time_utc"))
             window = window_of(read_values(get("EASE_row_index")), read_values(get("EASE_column_index")), path)
-            shape = data["soil_moisture"].shape
+            first_target = study["smap"]["targets"][0]
+            shape = data[first_target].shape
             if time_text.shape != shape:
                 raise StepError(f"{path.name} {pass_name}: tb_time_utc has shape {time_text.shape}, "
-                                f"soil_moisture {shape}")
-            passes[pass_name] = RawPass(data=data, time_text=time_text, window=window)
+                                f"{first_target} {shape}")
+            passes[pass_name] = RawPass(data=data, units=units, time_text=time_text, window=window)
     return passes
 
 
@@ -230,10 +232,11 @@ def find_template(files: list[tuple[dt.date, Path]], study: dict) -> Template:
     for _, path in files:
         for raw in read_raw_file(path, study).values():
             if raw.window is not None:
-                template = Template(window=raw.window, shape=raw.data["soil_moisture"].shape)
+                template = Template(window=raw.window, shape=raw.data[study["smap"]["targets"][0]].shape)
                 for name, values in raw.data.items():
                     template.dtypes[name] = values.dtype
                     template.fills[name] = np.nan if values.dtype.kind == "f" else values.fill_value
+                    template.units[name] = raw.units[name]
                 return template
     raise StepError("No raw file has a single located pixel (EASE_row_index), so the grid window is unknown")
 
@@ -251,7 +254,7 @@ def build_year(year: int, start: np.datetime64, end: np.datetime64, files_by_dat
     shape = (len(dates), len(passes), len(lattice_rows), len(lattice_cols))
 
     cube = {name: np.full(shape, template.fills[name], dtype=template.dtypes[name])
-            for name in study["smap"]["cube_variables"]}
+            for name in cube_variables(study)}
     obs_time_local = np.full(shape, np.datetime64("NaT", "ms"))
     utc_offset = np.full(shape, NO_OFFSET, dtype=np.int16)
     source_offset = np.full(shape, NO_SOURCE, dtype=np.int8)
@@ -266,12 +269,13 @@ def build_year(year: int, start: np.datetime64, end: np.datetime64, files_by_dat
         row = {"utc_file_date": str(file_date), "file_name": path.name}
         for k, pass_name in enumerate(passes):
             counts = place_pass(raw[pass_name], pass_name, k, file_date, path, dates, start, end,
-                                lattice_rows, lattice_cols, template, study["time_zone"],
+                                lattice_rows, lattice_cols, template, study,
                                 cube, obs_time_local, utc_offset, source_offset)
-            expected = inventory.loc[file_date.astype(object), f"{pass_name}_n_soil_moisture"]
-            if counts["n_sm"] != expected:
-                raise StepError(f"{path.name} {pass_name}: {counts['n_sm']} soil moisture values here, "
-                                f"{expected} in the inventory. Rerun step 00, then this step.")
+            for target in study["smap"]["targets"]:
+                expected = inventory.loc[file_date.astype(object), f"{pass_name}_n_{target}"]
+                if counts[f"n_{target}"] != expected:
+                    raise StepError(f"{path.name} {pass_name}: {counts[f'n_{target}']} {target} values here, "
+                                    f"{expected} in the inventory. Rerun step 00, then this step.")
             row.update({f"{pass_name}_{key}": value for key, value in counts.items()})
         report.append(row)
 
@@ -279,7 +283,7 @@ def build_year(year: int, start: np.datetime64, end: np.datetime64, files_by_dat
              for k, pass_name in enumerate(passes)}
     status = np.stack([file_status(dates, needs[p], files_by_date) for p in passes], axis=1)
     dataset = to_dataset(dates, passes, lattice_rows, lattice_cols, cube, obs_time_local,
-                         utc_offset, source_offset, status, needs, study, cfg)
+                         utc_offset, source_offset, status, needs, template, study, cfg)
     write_netcdf(dataset, out_dir / cube_file_name(study, year), template)
 
     files = pd.DataFrame(report)
@@ -292,24 +296,26 @@ def build_year(year: int, start: np.datetime64, end: np.datetime64, files_by_dat
 
 def place_pass(raw: RawPass, pass_name: str, k: int, file_date: np.datetime64, path: Path,
                dates: np.ndarray, start: np.datetime64, end: np.datetime64,
-               lattice_rows: np.ndarray, lattice_cols: np.ndarray, template: Template, time_zone: str,
+               lattice_rows: np.ndarray, lattice_cols: np.ndarray, template: Template, study: dict,
                cube: dict, obs_time_local: np.ndarray, utc_offset: np.ndarray,
                source_offset: np.ndarray) -> dict[str, int]:
     """Put the observed pixels of one pass of one UTC file on their local dates. Returns counts."""
     label = f"{path.name} {pass_name.upper()}"
+    targets = study["smap"]["targets"]
     if raw.window is not None and raw.window != template.window:
         raise StepError(f"{label}: grid window starts at {raw.window}, other files at {template.window}")
-    if raw.data["soil_moisture"].shape != template.shape:
-        raise StepError(f"{label}: grid shape {raw.data['soil_moisture'].shape}, other files {template.shape}")
+    if raw.data[targets[0]].shape != template.shape:
+        raise StepError(f"{label}: grid shape {raw.data[targets[0]].shape}, other files {template.shape}")
 
     utc = parse_utc(raw.time_text)
-    local_time, offset, local_date = to_local(utc, time_zone)
+    local_time, offset, local_date = to_local(utc, study["time_zone"])
     observed = ~np.isnat(utc)
-    has_sm = ~np.ma.getmaskarray(raw.data["soil_moisture"])
+    has_value = {target: ~np.ma.getmaskarray(raw.data[target]) for target in targets}
 
-    if (has_sm & ~observed).any():
-        raise StepError(f"{label}: {int((has_sm & ~observed).sum())} pixels have soil moisture "
-                        "but no readable observation time")
+    for target, present in has_value.items():
+        if (present & ~observed).any():
+            raise StepError(f"{label}: {int((present & ~observed).sum())} pixels have {target} "
+                            "but no readable observation time")
     off_date = observed & ~np.isin(local_date, [file_date - ONE_DAY, file_date, file_date + ONE_DAY])
     if off_date.any():
         example = local_time[off_date][0]
@@ -347,8 +353,9 @@ def place_pass(raw: RawPass, pass_name: str, k: int, file_date: np.datetime64, p
     counts.update({f"n_{name}": int(mask.sum()) for name, mask in where.items()})
     counts["n_local_date_before_file"] = int((observed & in_lattice & (local_date == file_date - ONE_DAY)).sum())
     counts["n_local_date_after_file"] = int((observed & in_lattice & (local_date == file_date + ONE_DAY)).sum())
-    counts["n_sm"] = int(has_sm.sum())
-    counts["n_sm_placed"] = int((has_sm & where["placed"]).sum())
+    for target, present in has_value.items():
+        counts[f"n_{target}"] = int(present.sum())
+        counts[f"n_{target}_placed"] = int((present & where["placed"]).sum())
     counts["n_time_ms_unreadable"] = count_unreadable_ms(raw.time_text)
     return counts
 
@@ -356,15 +363,18 @@ def place_pass(raw: RawPass, pass_name: str, k: int, file_date: np.datetime64, p
 # ---------------------------------------------------------------- writing
 
 def to_dataset(dates, passes, lattice_rows, lattice_cols, cube, obs_time_local, utc_offset,
-               source_offset, status, needs, study, cfg) -> xr.Dataset:
+               source_offset, status, needs, template, study, cfg) -> xr.Dataset:
     dims = ("date", "pass", "y", "x")
     data_vars = {}
     for name, values in cube.items():
-        data_vars[name] = (dims, values, {
+        attrs = {
             "long_name": f"{name} from SPL3SMP_E, copied unchanged",
             "source_variable": f"{name} (AM group) / {name}_pm (PM group)",
             "grid_mapping": "crs",
-        })
+        }
+        if template.units.get(name):
+            attrs["units"] = template.units[name]
+        data_vars[name] = (dims, values, attrs)
     data_vars["obs_time_local"] = (dims, obs_time_local, {
         "long_name": f"observation time of the pixel, local clock time ({study['time_zone']})",
         "comment": "UTC = obs_time_local - utc_offset_minutes. Where SMAP wrote *** for the "
@@ -400,8 +410,9 @@ def to_dataset(dates, passes, lattice_rows, lattice_cols, cube, obs_time_local, 
         "lon": ("x", grid.col_to_lon(lattice_cols), {"units": "degrees_east", "long_name": "longitude of cell centres"}),
     }
     attrs = {
-        "title": f"SMAP {study['smap']['product']} soil moisture over {study['area']['name']}, "
-                 "arranged by local calendar date",
+        "title": f"SMAP {study['smap']['product']} brightness temperature, flags and retrieval fields "
+                 f"over {study['area']['name']}, arranged by local calendar date",
+        "targets": " ".join(study["smap"]["targets"]),
         "product": f"{study['smap']['product']} {study['smap']['crid']}",
         "time_zone": study["time_zone"],
         "local_date_rule": "each pixel is placed on the local date of its own tb_time_utc",
@@ -498,11 +509,12 @@ def build_summary(year, dates, passes, files, status, needs, cube, template, fil
     add("   " + "   ".join(f"{p.upper()} {int(files[f'{p}_n_time_ms_unreadable'].sum())}" for p in passes))
     add("")
 
-    add("Soil moisture values")
-    for p in passes:
-        add(f"   {p.upper()}: {int(files[f'{p}_n_sm'].sum())} in the files read, "
-            f"{int(files[f'{p}_n_sm_placed'].sum())} placed in this cube")
-    add("   Each file's count matched the inventory (step 00).")
+    add("Values of the targets")
+    for target in study["smap"]["targets"]:
+        for p in passes:
+            add(f"   {target} {p.upper()}: {int(files[f'{p}_n_{target}'].sum())} in the files read, "
+                f"{int(files[f'{p}_n_{target}_placed'].sum())} placed in this cube")
+    add("   Each file's counts matched the inventory (step 00).")
     add("")
 
     add("Value ranges in the cube (no bounds applied)")
