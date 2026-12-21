@@ -14,25 +14,31 @@ Questions it answers (written to summary.txt)
     1. Which needed UTC dates have a file, which have none, and does any date
        have more than one file?
     2. Do all files come from the CRID set in study.yaml?
-    3. Does every file open, and is the AM and PM grid the same shape in all files?
+    3. Does every file open, and do all variables of a pass lie on the same
+       grid, of the same shape in all files?
     4. Is every variable listed in study.yaml present in every file?
     5. Do latitude and longitude exist on every grid cell, or only on the cells
-       where SMAP retrieved soil moisture?
+       with a value of the first target (smap.targets)?
+    6. For each number variable: how many cells have a value, what are the
+       smallest and largest values, and how many fall outside the valid range
+       written in the file?
 It also stores a SHA-256 checksum of each file, so a later run can show it
 read exactly the same raw data.
 
 Counting rule: a value counts as present unless it equals the variable's fill
-value (-9999 for numbers, 65534 for flags). No valid-range bound is applied.
+value (-9999 for numbers, 65534 for flags). Values outside the valid range are
+counted in question 6 but not removed.
 
 Inputs
     raw_smap folder (config/paths.yaml)
-    config/study.yaml: period, smap.crid, smap.passes, smap.variables
+    config/study.yaml: period, smap.crid, smap.passes, smap.targets, smap.variables
 
 Outputs, in <data_root>/00_inventory/
     raw_files.csv             one row per raw file (columns explained in FILE_COLUMNS)
     dates.csv                 one row per needed UTC date, with its status
+    value_ranges.csv          question 6: one row per number variable and pass
     variables_first_file.txt  every group and variable of the first file
-    summary.txt               answers to the five questions
+    summary.txt               answers to the six questions
     run_info.txt, study_used.yaml   how the script was run
 
 Run
@@ -69,13 +75,12 @@ FILE_COLUMNS = [
     "error",        # empty when the file opened and read correctly
 ]
 PASS_COLUMNS = [
-    "rows", "cols",   # grid shape of soil moisture in this pass
-    "n_sm",           # cells with a soil moisture value
-    "sm_min", "sm_max",
+    "rows", "cols",   # grid shape of the targets in this pass
     "n_latlon",       # cells with a valid latitude and longitude
     "missing_vars",   # variables of study.yaml not found in this pass, separated by ";"
 ]
-COUNT_COLUMNS = ["rows", "cols", "n_sm", "n_latlon"]   # whole numbers, may be empty
+# After these, one column "n_<variable>" per variable on the grid: the cells
+# with a value, e.g. am_n_tb_h_corrected. tb_time_utc is text and has none.
 
 
 def main() -> None:
@@ -97,30 +102,29 @@ def main() -> None:
     if not paths:
         raise SystemExit(f"No SPL3SMP_E file in {cfg.raw_smap} has a date from {first} to {last}")
 
-    passes = cfg.study["smap"]["passes"]
-    variables = cfg.study["smap"]["variables"]
+    smap = cfg.study["smap"]
+    passes, variables, targets = smap["passes"], smap["variables"], smap["targets"]
 
+    ranges = ValueRanges()
     rows = []
     for number, path in enumerate(paths, start=1):
-        rows.append(inspect_file(path, passes, variables))
+        rows.append(inspect_file(path, passes, variables, targets, ranges))
         if number % 250 == 0 or number == len(paths):
             print(f"checked {number} of {len(paths)} files")
 
-    columns = FILE_COLUMNS + [f"{p}_{c}" for p in passes for c in PASS_COLUMNS]
-    files = pd.DataFrame(rows).reindex(columns=columns)
-    for p in passes:
-        for c in COUNT_COLUMNS:
-            files[f"{p}_{c}"] = files[f"{p}_{c}"].astype("Int64")   # integers that allow empty cells
+    files = build_file_table(rows, passes, variables)
     dates = build_date_table(files, cfg)
+    value_ranges = ranges.table(passes, variables)
 
     files.to_csv(out_dir / "raw_files.csv", index=False, float_format="%.6g")
     dates.to_csv(out_dir / "dates.csv", index=False)
+    value_ranges.to_csv(out_dir / "value_ranges.csv", index=False, float_format="%.6g")
     readable = files.loc[files["error"] == "", "file_name"]
     if not readable.empty:
         first_file = cfg.raw_smap / readable.iloc[0]
         (out_dir / "variables_first_file.txt").write_text(describe_structure(first_file))
 
-    summary = build_summary(files, dates, unmatched_names, n_other_dates, cfg, args.limit)
+    summary = build_summary(files, dates, value_ranges, unmatched_names, n_other_dates, cfg, args.limit)
     (out_dir / "summary.txt").write_text(summary)
     print()
     print(summary)
@@ -142,7 +146,8 @@ def needed_utc_dates(cfg: Config) -> tuple[dt.date, dt.date]:
 
 # ---------------------------------------------------------------- one file
 
-def inspect_file(path: Path, passes: list[str], variables: list[str]) -> dict | None:
+def inspect_file(path: Path, passes: list[str], variables: list[str], targets: list[str],
+                 ranges: ValueRanges) -> dict | None:
     """One row of raw_files.csv, or None when the name is not an SPL3SMP_E name.
 
     A file that cannot be opened or read still gets a row, with the reason in
@@ -164,14 +169,18 @@ def inspect_file(path: Path, passes: list[str], variables: list[str]) -> dict | 
     try:
         with netCDF4.Dataset(path, mode="r") as dataset:
             for pass_name in passes:
-                row.update(inspect_pass(dataset, pass_name, variables))
+                row.update(inspect_pass(dataset, pass_name, variables, targets, ranges))
     except Exception as error:  # record any read failure and move on to the next file
         row["error"] = f"{type(error).__name__}: {error}"
     return row
 
 
-def inspect_pass(dataset: netCDF4.Dataset, pass_name: str, variables: list[str]) -> dict:
-    """Per-pass columns of raw_files.csv, already prefixed with "am_" or "pm_"."""
+def inspect_pass(dataset: netCDF4.Dataset, pass_name: str, variables: list[str],
+                 targets: list[str], ranges: ValueRanges) -> dict:
+    """Per-pass columns of raw_files.csv, already prefixed with "am_" or "pm_".
+
+    Also adds this pass's values to ranges (question 6).
+    """
     group = dataset.groups.get(group_name(pass_name))
     if group is None:
         return {f"{pass_name}_missing_vars": f"no group {group_name(pass_name)}"}
@@ -179,19 +188,29 @@ def inspect_pass(dataset: netCDF4.Dataset, pass_name: str, variables: list[str])
     def get(base_name: str) -> netCDF4.Variable | None:
         return group.variables.get(variable_name(base_name, pass_name))
 
+    found = {name: get(name) for name in variables}
     result = {
-        "missing_vars": ";".join(v for v in variables if get(v) is None),
+        "missing_vars": ";".join(name for name, var in found.items() if var is None),
     }
 
-    soil_moisture = get("soil_moisture")
-    if soil_moisture is not None:
-        if soil_moisture.ndim != 2:
-            raise ValueError(f"{soil_moisture.name} has shape {soil_moisture.shape}, expected 2 dimensions")
-        values = read_values(soil_moisture)
-        result["rows"], result["cols"] = soil_moisture.shape
-        result["n_sm"] = values.count()
-        result["sm_min"] = values.min() if values.count() else np.nan
-        result["sm_max"] = values.max() if values.count() else np.nan
+    # The grid is the shape of the first target; every other variable must lie on it.
+    grid = next((found[name] for name in targets if found[name] is not None), None)
+    if grid is not None:
+        if grid.ndim != 2:
+            raise ValueError(f"{grid.name} has shape {grid.shape}, expected 2 dimensions")
+        result["rows"], result["cols"] = grid.shape
+        off_grid = [var.name for var in found.values()
+                    if var is not None and var.shape[:2] != grid.shape]
+        if off_grid:
+            raise ValueError(f"{', '.join(off_grid)} not on the {grid.shape[0]} x {grid.shape[1]} "
+                             f"grid of {grid.name}")
+
+    for name, var in found.items():
+        if var is None or var.ndim != 2 or var.dtype is str or var.dtype.kind in "SUO":
+            continue                 # tb_time_utc is text; step 01 reads it
+        values = read_values(var)
+        result[f"n_{name}"] = values.count()
+        ranges.add(pass_name, name, var, values)
 
     latitude, longitude = get("latitude"), get("longitude")
     if latitude is not None and longitude is not None:
@@ -229,7 +248,69 @@ def walk_groups(group: netCDF4.Group):
         yield from walk_groups(child)
 
 
+class ValueRanges:
+    """Question 6: running count, minimum and maximum of each number variable
+    over all files, and how many values fall outside the valid range written
+    in the file (attributes valid_min and valid_max). Flags and grid indices
+    are whole numbers and are only counted per file, in raw_files.csv.
+    """
+
+    def __init__(self) -> None:
+        self._rows: dict[tuple[str, str], dict] = {}
+
+    def add(self, pass_name: str, name: str, variable: netCDF4.Variable,
+            values: np.ma.MaskedArray) -> None:
+        if values.dtype.kind != "f":
+            return
+        row = self._rows.setdefault((pass_name, name), {
+            "pass": pass_name,
+            "variable": name,
+            "units": getattr(variable, "units", ""),
+            "files_with_values": 0,
+            "values": 0,                                    # cells with a value, all files together
+            "min": np.inf,
+            "max": -np.inf,
+            "valid_min": float(getattr(variable, "valid_min", np.nan)),
+            "valid_max": float(getattr(variable, "valid_max", np.nan)),
+            "below_valid_min": 0,
+            "above_valid_max": 0,
+        })
+        n_values = int(values.count())
+        if n_values == 0:
+            return
+        row["files_with_values"] += 1
+        row["values"] += n_values
+        row["min"] = min(row["min"], float(values.min()))
+        row["max"] = max(row["max"], float(values.max()))
+        if not np.isnan(row["valid_min"]):
+            row["below_valid_min"] += int((values < row["valid_min"]).sum())
+        if not np.isnan(row["valid_max"]):
+            row["above_valid_max"] += int((values > row["valid_max"]).sum())
+
+    def table(self, passes: list[str], variables: list[str]) -> pd.DataFrame:
+        """One row per number variable and pass, in the order of study.yaml."""
+        rows = [self._rows[(p, v)] for p in passes for v in variables if (p, v) in self._rows]
+        table = pd.DataFrame(rows)
+        if not table.empty:
+            table[["min", "max"]] = table[["min", "max"]].replace([np.inf, -np.inf], np.nan)
+        return table
+
+
 # ---------------------------------------------------------------- all files
+
+def build_file_table(rows: list[dict], passes: list[str], variables: list[str]) -> pd.DataFrame:
+    """raw_files.csv: the file columns, then for each pass its columns and counts."""
+    present = set().union(*rows)
+    columns = list(FILE_COLUMNS)
+    for p in passes:
+        columns += [f"{p}_{c}" for c in PASS_COLUMNS]
+        columns += [f"{p}_n_{v}" for v in variables if f"{p}_n_{v}" in present]
+    files = pd.DataFrame(rows).reindex(columns=columns)
+    for column in columns:
+        if column.endswith(("_rows", "_cols")) or "_n_" in column:
+            files[column] = files[column].astype("Int64")   # integers that allow empty cells
+    return files
+
 
 def build_date_table(files: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     """One row per needed UTC date: how many files it has, and its status."""
@@ -248,9 +329,10 @@ def build_date_table(files: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     return table
 
 
-def build_summary(files: pd.DataFrame, dates: pd.DataFrame, unmatched_names: list[str],
-                  n_other_dates: int, cfg: Config, limit: int | None) -> str:
-    """Plain-text answers to the five questions in the docstring."""
+def build_summary(files: pd.DataFrame, dates: pd.DataFrame, value_ranges: pd.DataFrame,
+                  unmatched_names: list[str], n_other_dates: int, cfg: Config,
+                  limit: int | None) -> str:
+    """Plain-text answers to the six questions in the docstring."""
     smap = cfg.study["smap"]
     start, end = period(cfg.study)
     first, last = needed_utc_dates(cfg)
@@ -311,16 +393,34 @@ def build_summary(files: pd.DataFrame, dates: pd.DataFrame, unmatched_names: lis
     add("")
 
     add("5. Latitude and longitude")
-    for pass_name in smap["passes"]:
-        p = pass_name
-        readable = files.dropna(subset=[f"{p}_rows", f"{p}_n_sm", f"{p}_n_latlon"])
+    first_target = smap["targets"][0]
+    for p in smap["passes"]:
+        count = f"{p}_n_{first_target}"
+        if count not in files:
+            add(f"   {p.upper()}: {first_target} was not found, so this was not checked")
+            continue
+        readable = files.dropna(subset=[f"{p}_rows", count, f"{p}_n_latlon"])
         n_cells = readable[f"{p}_rows"] * readable[f"{p}_cols"]
         on_all_cells = int((readable[f"{p}_n_latlon"] == n_cells).sum())
-        on_sm_cells = int((readable[f"{p}_n_latlon"] == readable[f"{p}_n_sm"]).sum())
+        on_target_cells = int((readable[f"{p}_n_latlon"] == readable[count]).sum())
         add(f"   {p.upper()}: on every cell in {on_all_cells} of {len(readable)} files, "
-            f"only on the cells with soil moisture in {on_sm_cells} of {len(readable)} files")
-        add(f"   {p.upper()}: soil moisture ranges from {files[f'{p}_sm_min'].min():.4f} "
-            f"to {files[f'{p}_sm_max'].max():.4f} m3/m3 over all files")
+            f"only on the cells with {first_target} in {on_target_cells} of {len(readable)} files")
+    add("")
+
+    add("6. Values of the number variables, over all files")
+    add("   Valid range as written in the files. Values outside it are kept, only counted.")
+    for p in smap["passes"]:
+        add(f"   {p.upper()}")
+        add(f"      {'variable':<28} {'cells with a value':>18} {'min':>10} {'max':>10}"
+            f"   {'valid range':<18} {'outside':>8}")
+        rows = value_ranges[value_ranges["pass"] == p] if not value_ranges.empty else value_ranges
+        for _, row in rows.iterrows():
+            valid = f"{row['valid_min']:g} to {row['valid_max']:g}"
+            if np.isnan(row["valid_min"]) and np.isnan(row["valid_max"]):
+                valid = "not in the file"
+            outside = int(row["below_valid_min"] + row["above_valid_max"])
+            add(f"      {row['variable']:<28} {int(row['values']):>18,} {row['min']:>10.4g} "
+                f"{row['max']:>10.4g}   {valid:<18} {outside:>8,}")
     add("")
     return "\n".join(lines)
 

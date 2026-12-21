@@ -268,7 +268,7 @@ def build_year(year: int, start: np.datetime64, end: np.datetime64, files_by_dat
             counts = place_pass(raw[pass_name], pass_name, k, file_date, path, dates, start, end,
                                 lattice_rows, lattice_cols, template, study["time_zone"],
                                 cube, obs_time_local, utc_offset, source_offset)
-            expected = inventory.loc[file_date.astype(object), f"{pass_name}_n_sm"]
+            expected = inventory.loc[file_date.astype(object), f"{pass_name}_n_soil_moisture"]
             if counts["n_sm"] != expected:
                 raise StepError(f"{path.name} {pass_name}: {counts['n_sm']} soil moisture values here, "
                                 f"{expected} in the inventory. Rerun step 00, then this step.")

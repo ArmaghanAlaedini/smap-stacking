@@ -11,16 +11,49 @@ smap:
   product: SPL3SMP_E
   crid: R19240                # NSIDC release of version 6; every raw file should have it
   passes: [am, pm]
+  # The maps the pipeline fills (decided 2026-12-20): brightness temperature
+  # (TB) after SMAP's water correction, in K, at horizontal (H) and vertical (V)
+  # polarization. Each one is filled on its own.
+  targets: [tb_h_corrected, tb_v_corrected]
   # Every variable the pipeline reads from each pass; step 00 checks they exist.
   # Names as in the AM group; the PM group has the same names with "_pm" added.
-  # Bit tables: SPL3SMP_E v6 user guide, Tables A-2 and A-3.
+  # Tables: SPL3SMP_E v6 user guide, Appendix A. Unsuffixed retrieval fields
+  # belong to SMAP's baseline algorithm (DCA).
   variables:
-    - soil_moisture           # m3/m3, DCA retrieval
-    - retrieval_qual_flag     # bit flags of the retrieval (Table A-2)
-    - surface_flag            # bit flags of surface conditions (Table A-3)
-    - surface_temperature     # effective soil temperature, K (for the 4 degree C rule)
-    - tb_time_utc             # observation time of the pixel, UTC text
-    - EASE_row_index          # position of the pixel on the global 9 km grid
+    # brightness temperature
+    - tb_h_corrected              # K, water-corrected, H polarization (target)
+    - tb_v_corrected              # K, water-corrected, V polarization (target)
+    - tb_h_uncorrected            # K, before the water correction
+    - tb_v_uncorrected
+    - tb_3_corrected              # K, third and fourth Stokes parameters; kept, not filled
+    - tb_4_corrected
+    - tb_qual_flag_h              # bit flags of each TB measurement (Table A-4)
+    - tb_qual_flag_v
+    - tb_qual_flag_3
+    - tb_qual_flag_4
+    # the place
+    - surface_flag                # bit flags of surface conditions (Table A-3)
+    - static_water_body_fraction  # 0 to 1
+    - surface_water_fraction_mb_h # water fraction in the antenna footprint, used by the water correction
+    - surface_water_fraction_mb_v
+    - grid_surface_status         # 0: TB corrected as land, 1: as water
+    # inputs of SMAP's soil moisture retrieval, for our own retrieval later
+    - surface_temperature         # K, effective soil temperature (also for the 4 degree C rule)
+    - vegetation_water_content    # kg/m2, from an NDVI climatology
+    - vegetation_opacity          # tau
+    - albedo                      # single scattering albedo, omega
+    - roughness_coefficient       # h
+    - clay_fraction               # 0 to 1
+    - bulk_density                # g/cm3
+    - boresight_incidence         # degrees, look angle
+    - freeze_thaw_fraction        # 0 to 1
+    # SMAP's own soil moisture, to compare with ours
+    - soil_moisture               # m3/m3
+    - soil_moisture_error         # m3/m3
+    - retrieval_qual_flag         # bit flags of the retrieval (Table A-2)
+    # placing each pixel
+    - tb_time_utc                 # observation time of the pixel, UTC text
+    - EASE_row_index              # position of the pixel on the global 9 km grid
     - EASE_column_index
   # The variables step 01 copies into the cube, unchanged.
   cube_variables: [soil_moisture, retrieval_qual_flag, surface_flag, surface_temperature]
@@ -39,7 +72,7 @@ lattice: centres_in_bbox      # cells whose centre is inside bbox_lonlat: 42 x 8
 # UTC file of the date before or after it.
 period:
   start: 2015-03-31           # first date of SMAP data
-  end: 2021-12-31             # end of the study (2020 or 2021, still to decide)
+  end: 2021-12-31             # train 2015-2019, validate 2020, test 2021
 
 # Step 02: one status per pixel, date and pass (decided 2026-12-13).
 #   use       the SMAP value is used as it is

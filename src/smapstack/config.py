@@ -76,6 +76,13 @@ def check_study(study: dict[str, Any], study_file: Path) -> None:
     start, end = study.get("period", {}).get("start"), study.get("period", {}).get("end")
     if not (isinstance(start, date) and isinstance(end, date)) or end < start:
         raise ValueError(f"{study_file}: period needs start and end dates (YYYY-MM-DD), start before end")
+    smap = study.get("smap", {})
+    targets, variables = smap.get("targets") or [], smap.get("variables") or []
+    if not targets:
+        raise ValueError(f"{study_file}: smap.targets must name at least one variable to fill")
+    not_read = [name for name in targets if name not in variables]
+    if not_read:
+        raise ValueError(f"{study_file}: smap.targets {not_read} must also be listed in smap.variables")
 
 
 def period(study: dict[str, Any]) -> tuple[date, date]:
